@@ -11,7 +11,7 @@ The bot is an optional layer on the existing Toontown: Anywhere client. It is in
 
 The menu provides:
 - **Auto Tasks** — works the selected active ToonTask, or the first active task when set to All active tasks.
-- **Auto Battles** — selects gags, chooses a Cog target, and runs when health is below the configured safety threshold.
+- **Auto Battles** — selects gags, chooses a Cog target, and runs when health falls below the safety threshold.
 - **Cog Grind** — hunts nearby street Cogs independently of ToonTasks.
 - **Select Task** — chooses one active ToonTask or returns to automatic task order.
 - A live task queue and activity status.
