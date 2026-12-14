@@ -633,7 +633,7 @@
         packEntries++;
         if (packEntries === 1 || packEntries % 500 === 0) plog('JS| startup unpack-entry name=' + name + ' entries=' + packEntries + ' last=' + path);
         const dest = path.startsWith('_code/') ? ASSETS + path.slice(6) : ASSETS + 'resources/' + path;
-        if (LOWMEM && data.length > LAZY_MIN && /\/audio\/[^]*\.ogg$/.test(path) && !path.startsWith('_code/')) {
+        if (LOWMEM && data.length > LAZY_MIN && path.includes('/audio/') && path.endsWith('.ogg') && !path.startsWith('_code/')) {
           lazy.set(dest, { key, off, size: data.length });
           let stub = data.slice();
           if (data.length > STUB_HEAD + STUB_TAIL) { stub = new Uint8Array(STUB_HEAD + STUB_TAIL); stub.set(data.subarray(0, STUB_HEAD), 0); stub.set(data.subarray(data.length - STUB_TAIL), STUB_HEAD); }
