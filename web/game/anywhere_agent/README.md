@@ -23,10 +23,10 @@ The menu provides:
 - Standard Cog tasks: find matching Cogs by department/type, minimum level, skeleton status, and task location; travel through the client's link tunnels when a task is in another zone.
 - Building tasks: find a matching exterior building by track/floor count, approach its real door, and enter through the normal door trigger. Battle automation handles the floors.
 - Recover-item tasks: hunt the matching Cog holder or fish at a local fishing spot. Fishing aims casts at live pond targets and repeats until the required quest-item count is reached.
-- NPC task/track choice screens: select an offered task and choose a gag track using the existing NPC callbacks.
+- NPC task/track choice screens: select an offered task and choose a gag track using the existing NPC callbacks. Track-choice quest objectives route to their target NPC and use that same track-choice handler.
 
 ## Known limitations
 
-This is an incremental autonomous task engine, not a universal solver for every quest class. Boss objectives, gag-delivery/inventory tasks, some special NPC/HQ turn-ins, and other one-off minigame or scripted objectives still need dedicated adapters. When the active quest has no supported adapter, the status line reports that rather than pretending the task is running.
+This is an incremental autonomous task engine, not a universal solver for every quest class. Boss objectives, gag-delivery/inventory tasks, some special NPC/HQ turn-ins, and one-off minigame or scripted objectives still need dedicated adapters. When the active quest has no supported adapter, the status line reports that rather than pretending the task is running.
 
 The bot must be included in the app's bundled Pygbag client at build time. The installed app does not need the selected server to host bot files, menus, or automation scripts. The server must still provide a compatible Toontown game service and its normal assets.
