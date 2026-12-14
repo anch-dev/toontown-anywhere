@@ -273,6 +273,9 @@ class World:
             for zone_id, npc_ids in NPCToons.zone2NpcDict.items():
                 if npc_id in npc_ids:
                     return zone_id
+            desc = NPCToons.NPCToonDict.get(npc_id)
+            if desc:
+                return desc[0]
         except Exception:
             pass
         return None
