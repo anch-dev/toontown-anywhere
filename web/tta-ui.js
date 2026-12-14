@@ -6,6 +6,17 @@
   const DEFAULT = { name: 'Toontown: Anywhere', host: 'toontown.puffsco.com' };
   const LS = (() => { try { return window.localStorage; } catch (e) { return { getItem() { return null; }, setItem() {}, removeItem() {} }; } })();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Native/desktop bundles are served locally; game assets and the WebSocket use the selected game server.
+  try {
+    const resource = new URLSearchParams(location.search).get('resource');
+    if (resource) {
+      const u = new URL(resource);
+      if (u.protocol === 'https:' || u.protocol === 'http:') {
+        window.TTA_RESOURCE_SERVER = u.origin;
+        window.TTA_WS = (u.protocol === 'https:' ? 'wss://' : 'ws://') + u.host + '/ws';
+      }
+    }
+  } catch (e) {}
   // settings and saved sign-ins were kept under another prefix before: copy them to the current names once, so nobody starts over
   // (the old copies stay where they are, so an older page still finds them)
   try {
@@ -50,7 +61,7 @@
     get res() { return LS.getItem('tta_srv_res') || ''; },
     get game() { return LS.getItem('tta_srv_game') || ''; },
     get isDefault() { return this.mode !== 'custom'; },
-    get base() { return this.isDefault ? '' : this.res.replace(/\/+$/, ''); },
+    get base() { return this.isDefault ? String(window.TTA_RESOURCE_SERVER || '').replace(/\\/+$/, '') : this.res.replace(/\\/+$/, ''); },
     get ws() {
       if (this.isDefault) return T.wsUrl;
       const g = this.game;
