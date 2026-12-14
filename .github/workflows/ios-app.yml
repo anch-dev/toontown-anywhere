@@ -50,7 +50,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.11'
       - name: Install the client build tools
         run: python -m pip install --upgrade pip pygbag==0.9.3 pytz
       - name: Build the bundled game client
