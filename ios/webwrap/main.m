@@ -120,7 +120,7 @@ static void TTALog(NSString *message) {
         [schemeTask didFailWithError:e]; return;
     }
     NSString *prefix = [target.path stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/"]];
-    target.path = [NSString stringWithFormat:@"/%@/%@", prefix, relativePath];
+    target.path = prefix.length ? [NSString stringWithFormat:@"/%@/%@", prefix, relativePath] : [NSString stringWithFormat:@"/%@", relativePath];
     target.query = schemeTask.request.URL.query;
     target.fragment = nil;
     NSURL *remoteURL = target.URL;
@@ -167,15 +167,15 @@ static void TTALog(NSString *message) {
     else { TTALog(@"RESOURCE_PROXY_FINISHED"); [schemeTask didFinish]; }
 }
 - (void)webView:(WKWebView *)webView stopURLSchemeTask:(id<WKURLSchemeTask>)task {
-    NSURLSessionDataTask *cancel = nil;
+    NSNumber *cancelID = nil;
     @synchronized (self) {
         for (NSNumber *key in self.proxyTasks.allKeys) {
-            if (self.proxyTasks[key] == task) { cancel = [self.proxySession getTasksWithCompletionHandler:^(NSArray *dataTasks, NSArray *uploadTasks, NSArray *downloadTasks) {
-                for (NSURLSessionTask *t in dataTasks) if (t.taskIdentifier == key.integerValue) [t cancel];
-            }]; [self.proxyTasks removeObjectForKey:key]; break; }
+            if (self.proxyTasks[key] == task) { cancelID = key; [self.proxyTasks removeObjectForKey:key]; break; }
         }
     }
-    (void)cancel;
+    if (cancelID) [self.proxySession getTasksWithCompletionHandler:^(NSArray *dataTasks, NSArray *uploadTasks, NSArray *downloadTasks) {
+        for (NSURLSessionTask *t in dataTasks) if (t.taskIdentifier == cancelID.integerValue) [t cancel];
+    }];
 }
 @end
 
