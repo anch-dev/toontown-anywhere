@@ -283,8 +283,22 @@ class Agent:
                             self._status = "waiting for matching recovery Cogs"
                     except Exception:
                         self._status = "recovery task adapter unavailable"
-                elif kind in ("DeliverGagQuest", "TrackChoiceQuest"):
-                    self._status = "task needs inventory or choice action"
+                elif kind == "TrackChoiceQuest":
+                    # TrackChoiceQuest is completed through the NPC track-choice GUI.
+                    # Route to its target NPC; npc_interaction_tick() selects a track
+                    # through the normal client callback once the choice page appears.
+                    npc_id = entry.to_npc
+                    if npc_id is not None and self.world.npc(npc_id) is not None:
+                        self.say("track-choice task -> NPC %s" % npc_id)
+                        return ("npc", npc_id)
+                    npc_zone = self.world.npc_zone(npc_id) if npc_id is not None else None
+                    route = self._route_to_zone(npc_zone) if npc_zone is not None else None
+                    if route is not None:
+                        self.say("track-choice task -> travel to NPC")
+                        return route
+                    self._status = "waiting for track-choice NPC"
+                elif kind == "DeliverGagQuest":
+                    self._status = "gag-delivery task needs a dedicated inventory and delivery adapter"
                 else:
                     self._status = "task type needs a dedicated adapter: " + kind
         if self.auto_cog_grind:
