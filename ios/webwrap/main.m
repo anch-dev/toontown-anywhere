@@ -1,13 +1,9 @@
-// Toontown: Anywhere, web wrapper (test build): nothing but the website's own WASM build in a full-screen WKWebView.
-// It loads the same page the Home Screen app loads and the page fetches and caches the game files exactly as the PWA does.
-// Nothing about the game lives here, so a fix to the website is a fix to this app.
+// Toontown: Anywhere iOS client. The WASM/Pygbag game runtime and bot modules are bundled in Client/.
+// The selected server is used for normal login, game assets and the game WebSocket; it does not deliver the bot engine.
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 #import <AVFoundation/AVFoundation.h>
 
-#ifndef PAGE_URL
-#define PAGE_URL @"https://toontown.puffsco.com/play/?install=0"      // install=0: no "Add to Home Screen" card, this already is an app
-#endif
 
 // The app's window scene. UIKit requires the scene lifecycle for apps built with the iOS 27 SDK, and on a two-screen phone (iPhone Duo) the screen
 // the app is on is the scene's, not UIScreen.mainScreen's (the two are different displays there).
@@ -69,7 +65,20 @@ static CGFloat TTARightMargin(CGRect b) {
 }
 
 - (void)load {
-    [self.web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:PAGE_URL] cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:60]];
+    NSURL *index = [[NSBundle mainBundle] URLForResource:@"index" withExtension:@"html" subdirectory:@"Client"];
+    if (!index) {
+        [self showNote:@"Bundled game client is missing"];
+        NSLog(@"TTA: Client/index.html was not found in the app bundle");
+        return;
+    }
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:index resolvingAgainstBaseURL:NO];
+    parts.queryItems = @[
+        [NSURLQueryItem queryItemWithName:@"install" value:@"0"],
+        [NSURLQueryItem queryItemWithName:@"bot" value:@"1"]
+    ];
+    NSURL *page = parts.URL ?: index;
+    NSURL *readRoot = [index URLByDeletingLastPathComponent];
+    [self.web loadFileURL:page allowingReadAccessToURL:readRoot];
 }
 
 - (void)showNote:(NSString *)t {
