@@ -118,7 +118,15 @@ static void TTALog(NSString *message) {
     self.web.scrollView.bounces = NO;
     if (@available(iOS 16.4, *)) self.web.inspectable = YES;           // Safari's Develop menu can attach
     [self.view addSubview:self.web];
-
+    self.logButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.logButton setTitle:@"Share diagnostic log" forState:UIControlStateNormal];
+    [self.logButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.logButton.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
+    self.logButton.layer.cornerRadius = 8;
+    self.logButton.frame = CGRectMake(12, 12, 180, 42);
+    [self.logButton addTarget:self action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.logButton];
+    TTALog(@"APP_LAUNCH");
 
     [[UIApplication sharedApplication] setIdleTimerDisabled:YES];
     [self load];
@@ -203,6 +211,7 @@ static void TTALog(NSString *message) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     self.web.frame = self.view.bounds;
+    self.logButton.frame = CGRectMake(12, self.view.safeAreaInsets.top + 10, 180, 42);
     self.logButton.frame = CGRectMake(12, 12, 180, 42);
     // top up the right safe-area margin to what TTARightMargin asks for (the system's own value is left as it is)
     UIEdgeInsets add = self.additionalSafeAreaInsets;
