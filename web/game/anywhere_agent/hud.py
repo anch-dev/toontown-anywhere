@@ -77,21 +77,22 @@ class Hud:
         self._label("TASK MODES", (-0.82, 0, 0.22), 0.043, (0.55, 0.78, 1, 1))
         self._button("AUTO TASKS: OFF", (-0.43, 0, 0.08), self.agent.toggle_auto_quests, 0.72)
         self._button("AUTO BATTLES: ON", (0.43, 0, 0.08), self.agent.toggle_auto_battle, 0.72)
-        self._label("SELECT TASK", (-0.82, 0, -0.12), 0.043, (0.55, 0.78, 1, 1))
+        self._button("COG GRIND: OFF", (0, 0, -0.055), self.agent.toggle_auto_cog_grind, 0.72, (0.28, 0.22, 0.12, 1))
+        self._label("SELECT TASK", (-0.82, 0, -0.17), 0.043, (0.55, 0.78, 1, 1))
         self._task_items = self.agent.quest_options()
         self._task_menu = self._OptionMenu(
             parent=self._panel, items=self._task_items, initialitem=0,
-            command=self.agent.select_task_label, scale=0.043,
-            pos=(-0.77, 0, -0.24), highlightColor=(0.35, 0.48, 0.66, 1))
-        self._label("TASK QUEUE", (-0.82, 0, -0.36), 0.043, (0.55, 0.78, 1, 1))
+            command=self.agent.select_task_label, scale=0.041,
+            pos=(-0.77, 0, -0.28), highlightColor=(0.35, 0.48, 0.66, 1))
+        self._label("TASK QUEUE", (-0.82, 0, -0.40), 0.043, (0.55, 0.78, 1, 1))
         self._queue = self._OnscreenText(
-            text="Loading tasks...", pos=(-0.80, -0.48), scale=0.031,
+            text="Loading tasks...", pos=(-0.80, -0.51), scale=0.030,
             fg=(0.92, 0.94, 1, 1), shadow=(0, 0, 0, 0.8),
             align=TextNode.ALeft, mayChange=True, parent=self._panel)
         self._menu_labels.append(self._queue)
-        self._label("ACTIVITY", (-0.82, 0, -0.65), 0.043, (0.55, 0.78, 1, 1))
+        self._label("ACTIVITY", (-0.82, 0, -0.66), 0.043, (0.55, 0.78, 1, 1))
         self._activity = self._OnscreenText(
-            text="", pos=(-0.80, -0.75), scale=0.027,
+            text="", pos=(-0.80, -0.76), scale=0.026,
             fg=(0.75, 0.9, 0.78, 1), shadow=(0, 0, 0, 0.8),
             align=TextNode.ALeft, mayChange=True, parent=self._panel)
         self._menu_labels.append(self._activity)
@@ -100,7 +101,7 @@ class Hud:
     def refresh_menu(self):
         if self._panel is None:
             return
-        self._button_text(self.agent.auto_quests, self.agent.auto_battle)
+        self._button_text(self.agent.auto_quests, self.agent.auto_battle, self.agent.auto_cog_grind)
         try:
             options = self.agent.quest_options()
             if options != self._task_items:
@@ -117,11 +118,12 @@ class Hud:
         except Exception:
             self._activity.setText("Waiting for game state.")
 
-    def _button_text(self, auto_quests, auto_battle):
-        # The two mode buttons are stable references in creation order.
-        if len(self._menu_buttons) >= 5:
+    def _button_text(self, auto_quests, auto_battle, auto_cog_grind):
+        # Mode buttons are stable references in creation order.
+        if len(self._menu_buttons) >= 6:
             self._menu_buttons[3]["text"] = "AUTO TASKS: " + ("ON" if auto_quests else "OFF")
             self._menu_buttons[4]["text"] = "AUTO BATTLES: " + ("ON" if auto_battle else "OFF")
+            self._menu_buttons[5]["text"] = "COG GRIND: " + ("ON" if auto_cog_grind else "OFF")
 
     def update(self, status, log_lines, target_pos, my_pos):
         self.text.setText(status)
