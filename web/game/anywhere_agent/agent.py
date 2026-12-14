@@ -106,6 +106,11 @@ class Agent:
                 self._status = "BATTLE (MANUAL)"
             return self._draw(None)
         self._battle_seen = None
+        if self.auto_quests:
+            fish_task = self._fish_task()
+            if fish_task and (w.active_fishing_spot() is not None or w.fishing_entry_pending()):
+                self._status = w.fish_task_tick(*fish_task)
+                return self._draw(None)
         if self.goal is None and self.auto_quests:
             self.goal = self._quest_goal()
         target = self._target_pos()
@@ -122,6 +127,19 @@ class Agent:
         if self.hud:
             self.hud.update(status, list(self.log), target, self.world.pos())
         return status
+
+    def _fish_task(self):
+        for entry in quest_view.parse(self.world.raw_quests()):
+            quest = self.world.quest(entry.quest_id)
+            if quest is None or quest.__class__.__name__ != "RecoverItemQuest":
+                continue
+            try:
+                from toontown.quest import Quests
+                if quest.getHolder() == Quests.AnyFish:
+                    return entry, quest
+            except Exception:
+                pass
+        return None
 
     def _quest_goal(self):
         entries = quest_view.parse(self.world.raw_quests())
@@ -157,7 +175,22 @@ class Agent:
                         return ("object", target)
                     self._status = "waiting for matching Cog in this street"
                 elif kind == "RecoverItemQuest":
-                    self._status = "recovery task needs item-specific adapter"
+                    try:
+                        from toontown.quest import Quests
+                        if quest.getHolder() == Quests.AnyFish:
+                            spot = self.world.nearest_fishing_spot(quest)
+                            if spot is not None:
+                                self.say("recovery task -> fishing spot")
+                                return ("fishspot", spot)
+                            self._status = "waiting for a fishing spot in this area"
+                        else:
+                            target = self.world.nearest_recovery_cog(quest)
+                            if target is not None:
+                                self.say("recovery task -> matching Cog")
+                                return ("object", target)
+                            self._status = "waiting for matching recovery Cogs"
+                    except Exception:
+                        self._status = "recovery task adapter unavailable"
                 elif kind in ("DeliverGagQuest", "TrackChoiceQuest"):
                     self._status = "task needs inventory or choice action"
         return None
@@ -176,6 +209,11 @@ class Agent:
         if g[0] == "building":
             try:
                 return self.world.door_pos(g[1])
+            except Exception:
+                return None
+        if g[0] == "fishspot":
+            try:
+                return self.world.fishing_spot_pos(g[1])
             except Exception:
                 return None
         npc = self.world.npc(g[1])
@@ -202,6 +240,13 @@ class Agent:
                 else:
                     self.say("building door is not ready")
                     self._status = "waiting for building door"
+            elif arrived_goal and arrived_goal[0] == "fishspot":
+                if self.world.enter_fishing(arrived_goal[1]):
+                    self.say("entering fishing spot")
+                    self._status = "entering fishing spot"
+                else:
+                    self.say("fishing spot is not ready")
+                    self._status = "waiting for fishing spot"
             else:
                 self.say("arrived (%s)" % (arrived_goal,))
                 self._status = "arrived"
