@@ -926,7 +926,7 @@
     login.style.display = 'none'; cardClose(); showLoad(true);
     setStatus('Starting Toontown...', '', null); bar.style.display = 'none'; spin.style.display = '';
     T.wsUrl = prefs.ws;
-    if (prefs.isDefault && T.wsUrl.indexOf('//' + location.host + '/') >= 0 && await directProbe) T.wsUrl = DIRECT_WS;      // (a ?ws= choice, or a custom server, is left as it is)
+    if (prefs.isDefault && T.wsUrl === 'wss://toontown.puffsco.com/ws' && await directProbe) T.wsUrl = DIRECT_WS;      // (a ?ws= choice, or a custom server, is left as it is)
     try {            // the server's game settings (gameconfig.json); no file, or no answer in 3 seconds, means the game's own defaults
       const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 3000);
       const r = await fetch(prefs.base + '/gameconfig.json?t=' + Date.now(), { cache: 'no-store', signal: ctl.signal });
