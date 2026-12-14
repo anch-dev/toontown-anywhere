@@ -142,7 +142,7 @@
     // Always capture startup-stage checkpoints and fatal JS errors in the bundled iOS
     // client. Full console/Python/performance logging remains opt-in with ?log=1.
     const nativeStartupLine = NATIVE_DIAGNOSTICS &&
-      /^JS\\| (startup |page error|unhandled rejection)/.test(String(m));
+      /^JS\| (startup |page error|unhandled rejection)/.test(String(m));
     if (LOGGING || nativeStartupLine) {
       // On iOS, sendBeacon('/__log') is not a real route in the local scheme handler.
       // Use the native WKScriptMessageHandler so diagnostics reach the shareable log.
