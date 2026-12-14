@@ -16,6 +16,7 @@ class Agent:
         self.paused = True
         self.goal = None                 # ("point", x, y, z) | ("npc", npc_id)
         self.auto_quests = False
+        self.auto_battle = True
         self.held = set()
         self.stuck = StuckDetector(clock=clock)
         self.guard = HumanGuard(world.input_is_set, world.physical_down)
@@ -43,6 +44,25 @@ class Agent:
         self._recoveries = 0
         self.stuck.reset()
         self.say("AUTO on")
+
+    def toggle_auto_quests(self):
+        self.auto_quests = not self.auto_quests
+        self.goal = None
+        self.say("Auto tasks " + ("enabled" if self.auto_quests else "disabled"))
+
+    def toggle_auto_battle(self):
+        self.auto_battle = not self.auto_battle
+        self.say("Auto battles " + ("enabled" if self.auto_battle else "disabled"))
+
+    def quest_summary(self):
+        return self.world.quest_summary()
+
+    def activity_summary(self):
+        return "Bot: %s | Tasks: %s | Battles: %s\\n%s" % (
+            "PAUSED" if self.paused else "RUNNING",
+            "ON" if self.auto_quests else "OFF",
+            "ON" if self.auto_battle else "OFF",
+            self.log[-1] if self.log else "No recent activity")
 
     def goto(self, x, y, z=0.0):
         self.goal = ("point", x, y, z)
@@ -79,8 +99,11 @@ class Agent:
         state = w.place_state()
         if state == "battle":
             self._release()
-            self._battle_tick()
-            self._status = "BATTLE"
+            if self.auto_battle:
+                self._battle_tick()
+                self._status = "BATTLE (AUTO)"
+            else:
+                self._status = "BATTLE (MANUAL)"
             return self._draw(None)
         self._battle_seen = None
         if self.goal is None and self.auto_quests:
@@ -102,10 +125,30 @@ class Agent:
 
     def _quest_goal(self):
         entries = quest_view.parse(self.world.raw_quests())
-        kind, npc_id, _ = quest_view.next_goal(entries, self.world.complete)
-        if kind == "turn_in" and npc_id is not None:
-            self.say("quest complete -> npc %s" % npc_id)
-            return ("npc", npc_id)
+        for entry in entries:
+            if self.world.complete(entry) and entry.to_npc is not None:
+                self.say("task complete -> return to NPC %s" % entry.to_npc)
+                return ("npc", entry.to_npc)
+            quest = self.world.quest(entry.quest_id)
+            if quest is None:
+                continue
+            kind = quest.__class__.__name__
+            if kind in ("VisitQuest", "DeliverItemQuest"):
+                if entry.to_npc is not None:
+                    self.say("%s -> NPC %s" % (kind, entry.to_npc))
+                    return ("npc", entry.to_npc)
+            elif kind in ("BuildingQuest", "BuildingNewbieQuest"):
+                self._status = "task needs building automation"
+            elif kind.startswith("Cog") or kind.startswith("Skelecog"):
+                target = self.world.nearest_cog(quest)
+                if target is not None:
+                    self.say("task target -> nearby Cog")
+                    return ("object", target)
+                self._status = "waiting for matching Cog in this street"
+            elif kind == "RecoverItemQuest":
+                self._status = "recovery task needs item-specific adapter"
+            elif kind in ("DeliverGagQuest", "TrackChoiceQuest"):
+                self._status = "task needs inventory or choice action"
         return None
 
     def _target_pos(self):
@@ -114,6 +157,11 @@ class Agent:
             return None
         if g[0] == "point":
             return (g[1], g[2], g[3])
+        if g[0] == "object":
+            try:
+                return self.world.obj_pos(g[1])
+            except Exception:
+                return None
         npc = self.world.npc(g[1])
         return self.world.obj_pos(npc) if npc is not None else None
 
@@ -123,9 +171,18 @@ class Agent:
         s = geometry.steer(rx, ry)
         if s["arrived"]:
             self._release()
-            self.say("arrived (%s)" % (self.goal,))
+            arrived_goal = self.goal
+            if arrived_goal and arrived_goal[0] == "npc":
+                if self.world.interact_npc(arrived_goal[1]):
+                    self.say("interacting with NPC %s" % arrived_goal[1])
+                    self._status = "NPC interaction"
+                else:
+                    self.say("NPC %s is not ready to interact" % arrived_goal[1])
+                    self._status = "waiting for NPC"
+            else:
+                self.say("arrived (%s)" % (arrived_goal,))
+                self._status = "arrived"
             self.goal = None
-            self._status = "arrived"
             return
         if now < self._recover_until:
             self._hold("forward", True)
