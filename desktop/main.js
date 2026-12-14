@@ -164,8 +164,9 @@ function runSelfTest(win) {
     try {
       await new Promise((r) => setTimeout(r, 4000));
       const info = await win.webContents.executeJavaScript(
-        '({title: document.title, canvases: document.querySelectorAll("canvas").length, ' +
+        '({title: document.title, canvases: document.querySelectorAll("canvas").length, botRequested: new URLSearchParams(location.search).get("bot") === "1", resourceServer: window.TTA_RESOURCE_SERVER || "", ' +
         'webgl: !!(function(){try{return document.createElement("canvas").getContext("webgl2")||document.createElement("canvas").getContext("webgl")}catch(e){return null}})(), ' +
+      if (!info.botRequested || !info.resourceServer || !info.webgl || info.canvases < 1) throw new Error('bundled runtime, WebGL, or bot startup flag missing: ' + JSON.stringify(info));
         'ua: navigator.userAgent})');
       clearTimeout(timer);
       finish(true, JSON.stringify(info) + ' version=' + app.getVersion());
@@ -195,7 +196,7 @@ function startNormally() {
   app.whenReady().then(async () => {
     await protocol.handle('tta-local', async (request) => {
       try {
-        const pathname = decodeURIComponent(new URL(request.url).pathname).replace(/^\\/+/, '');
+        const pathname = decodeURIComponent(new URL(request.url).pathname).replace(/^\/+/, '');
         const file = path.resolve(CLIENT_ROOT, pathname);
         if (file !== CLIENT_ROOT && !file.startsWith(CLIENT_ROOT + path.sep)) return new Response('Forbidden', { status: 403 });
         return await net.fetch(pathToFileURL(file).toString());
