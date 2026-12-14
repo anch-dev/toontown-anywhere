@@ -192,8 +192,15 @@ class Agent:
                 entries = quest_view.parse(self.world.raw_quests())
         for entry in entries:
             if self.world.complete(entry) and entry.to_npc is not None:
-                self.say("task complete -> return to NPC %s" % entry.to_npc)
-                return ("npc", entry.to_npc)
+                if self.world.npc(entry.to_npc) is not None:
+                    self.say("task complete -> return to NPC %s" % entry.to_npc)
+                    return ("npc", entry.to_npc)
+                route = self._route_to_zone(self.world.npc_zone(entry.to_npc))
+                if route is not None:
+                    self.say("task complete -> travel to turn-in NPC")
+                    return route
+                self._status = "waiting for task turn-in NPC"
+                continue
             quest = self.world.quest(entry.quest_id)
             if quest is None:
                 continue
