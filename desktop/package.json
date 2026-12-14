@@ -2,7 +2,7 @@
   "name": "ttanywhere",
   "productName": "TTAnywhere",
   "version": "1.3.2",
-  "description": "Toontown: Anywhere for Windows, macOS, and Linux: the website's own game in a full-screen window",
+  "description": "Toontown: Anywhere desktop app with a locally bundled game runtime and bot engine",
   "main": "main.js",
   "private": true,
   "author": "Toontown: Anywhere",
@@ -33,6 +33,7 @@
       "uninstall.js",
       "updatekey.js",
       "assets/icon.png",
+      "client/**/*",
       "package.json"
     ],
     "linux": {
