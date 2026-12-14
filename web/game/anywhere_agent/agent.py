@@ -1,0 +1,175 @@
+"""The bot brain: one tick per frame. Starts PAUSED; F8 / the BOT button toggles; any human input pauses it at once."""
+import time
+from collections import deque
+
+from anywhere_agent import battle_choice, geometry, quest_view
+from anywhere_agent.stuck import StuckDetector
+from anywhere_agent.takeover import HumanGuard
+
+CTRL = ("forward", "turnLeft", "turnRight")
+
+
+class Agent:
+    def __init__(self, world, hud=None, clock=time.monotonic, low_hp_frac=0.3):
+        self.world, self.hud, self.clock = world, hud, clock
+        self.low_hp_frac = low_hp_frac
+        self.paused = True
+        self.goal = None                 # ("point", x, y, z) | ("npc", npc_id)
+        self.auto_quests = False
+        self.held = set()
+        self.stuck = StuckDetector(clock=clock)
+        self.guard = HumanGuard(world.input_is_set, world.physical_down)
+        self.log = deque(maxlen=7)
+        self._recover_until = 0.0
+        self._recoveries = 0
+        self._battle_seen = None
+        self._status = ""
+
+    # ---- control surface ----
+    def say(self, msg):
+        self.log.append(msg)
+
+    def toggle(self):
+        self.resume() if self.paused else self.pause("hotkey")
+
+    def pause(self, why):
+        if not self.paused:
+            self.paused = True
+            self._release()
+            self.say("PAUSED: " + why)
+
+    def resume(self):
+        self.paused = False
+        self._recoveries = 0
+        self.stuck.reset()
+        self.say("AUTO on")
+
+    def goto(self, x, y, z=0.0):
+        self.goal = ("point", x, y, z)
+        self.say("goal: point %.0f,%.0f" % (x, y))
+
+    def goto_npc(self, npc_id):
+        self.goal = ("npc", npc_id)
+        self.say("goal: npc %s" % npc_id)
+
+    # ---- inputs ----
+    def _hold(self, name, on):
+        if on and name not in self.held:
+            self.world.input_set(name, True)
+            self.held.add(name)
+        elif not on and name in self.held:
+            self.world.input_set(name, False)
+            self.held.discard(name)
+
+    def _release(self):
+        for n in list(self.held):
+            self._hold(n, False)
+
+    # ---- tick ----
+    def tick(self):
+        w = self.world
+        if not w.ready():
+            return
+        if not self.paused and self.guard.human_active(self.held):
+            self.pause("human input (F8 to resume)")
+        if self.paused:
+            self._release()
+            self._status = "PAUSED"
+            return self._draw(None)
+        state = w.place_state()
+        if state == "battle":
+            self._release()
+            self._battle_tick()
+            self._status = "BATTLE"
+            return self._draw(None)
+        self._battle_seen = None
+        if self.goal is None and self.auto_quests:
+            self.goal = self._quest_goal()
+        target = self._target_pos()
+        if target is None:
+            self._release()
+            self._status = "idle (no goal)" if self.goal is None else "waiting: target not loaded"
+            return self._draw(None)
+        self._walk(target)
+        return self._draw(target)
+
+    def _draw(self, target):
+        hp, mx = self.world.hp() if self.world.ready() else (0, 0)
+        status = "%s | hp %s/%s | goal %s" % (self._status, hp, mx, self.goal)
+        if self.hud:
+            self.hud.update(status, list(self.log), target, self.world.pos())
+        return status
+
+    def _quest_goal(self):
+        entries = quest_view.parse(self.world.raw_quests())
+        kind, npc_id, _ = quest_view.next_goal(entries, self.world.complete)
+        if kind == "turn_in" and npc_id is not None:
+            self.say("quest complete -> npc %s" % npc_id)
+            return ("npc", npc_id)
+        return None
+
+    def _target_pos(self):
+        g = self.goal
+        if g is None:
+            return None
+        if g[0] == "point":
+            return (g[1], g[2], g[3])
+        npc = self.world.npc(g[1])
+        return self.world.obj_pos(npc) if npc is not None else None
+
+    def _walk(self, target):
+        w, now = self.world, self.clock()
+        rx, ry = w.rel(*target)
+        s = geometry.steer(rx, ry)
+        if s["arrived"]:
+            self._release()
+            self.say("arrived (%s)" % (self.goal,))
+            self.goal = None
+            self._status = "arrived"
+            return
+        if now < self._recover_until:
+            self._hold("forward", True)
+            self._hold("turnRight", True)
+            self._hold("turnLeft", False)
+            self._status = "unsticking"
+            return
+        self._hold("turnLeft", s["left"])
+        self._hold("turnRight", s["right"])
+        self._hold("forward", s["forward"])
+        self._status = "walking %.0fm" % s["dist"]
+        if self.stuck.update(w.pos(), s["forward"]):
+            self._recoveries += 1
+            self.stuck.reset()
+            self._recover_until = now + 0.8
+            self.say("stuck, recovery %d" % self._recoveries)
+            if self._recoveries >= 4:
+                self.pause("stuck near %.0f,%.0f - please take over" % w.pos()[:2])
+
+    # ---- battle ----
+    def _battle_tick(self):
+        w = self.world
+        tb, st = w.town_battle(), w.battle_state()
+        if tb is None or st is None or st == self._battle_seen:
+            return
+        self._battle_seen = st
+        try:
+            if st == "Attack":
+                hp, mx = w.hp()
+                if mx and hp / float(mx) < self.low_hp_frac:
+                    self.say("low hp - running")
+                    getattr(tb, "_TownBattle__handleAttackPanelDone")({"mode": "Run"})
+                    return
+                pick = battle_choice.pick_attack(w.num_item)
+                if pick is None:
+                    self.say("no gags - passing")
+                    getattr(tb, "_TownBattle__handleAttackPanelDone")({"mode": "Pass"})
+                    return
+                self.say("attack track %d level %d" % pick)
+                getattr(tb, "_TownBattle__handleAttackPanelDone")({"mode": "Inventory", "track": pick[0], "level": pick[1]})
+            elif st == "ChooseCog":
+                idx = battle_choice.pick_target(w.battle_cogs()) or 0
+                getattr(tb, "_TownBattle__handleChooseCogPanelDone")({"mode": "Avatar", "avatar": idx})
+            elif st == "Run":
+                getattr(tb, "_TownBattle__handleRunPanelDone")(1)  # DGG.DIALOG_OK
+        except Exception as e:
+            self.say("battle step failed: %r" % (e,))
