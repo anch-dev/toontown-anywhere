@@ -1111,7 +1111,7 @@ async def main():
                 print("web: test bot installed (paused; F8 or the BOT button toggles it)")
             except BaseException:
                 import traceback as _tb
-                print("web: test bot failed to install\\n" + _tb.format_exc())
+                print("web: test bot failed to install\n" + _tb.format_exc())
         if b is not None:
             try:
                 _t0 = _time.perf_counter()
