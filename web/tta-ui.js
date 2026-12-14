@@ -7,7 +7,8 @@
   const LS = (() => { try { return window.localStorage; } catch (e) { return { getItem() { return null; }, setItem() {}, removeItem() {} }; } })();
   // iOS WKURLSchemeHandler proxies resource requests through the app's own origin.
   // This avoids WebKit CORS restrictions while keeping the selected server authoritative.
-  if (location.protocol === 'tta-local:' && window.TTA_NATIVE_RESOURCE_PROXY) {
+  const NATIVE_RESOURCE_PROXY = location.protocol === 'tta-local:' && !!((window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ttaLog) || window.TTA_NATIVE_RESOURCE_PROXY);
+  if (NATIVE_RESOURCE_PROXY) {
     const nativeFetch = window.fetch.bind(window);
     window.fetch = function (input, init) {
       const raw = typeof input === 'string' ? input : (input && input.url) || '';
@@ -78,7 +79,7 @@
     get res() { return LS.getItem('tta_srv_res') || ''; },
     get game() { return LS.getItem('tta_srv_game') || ''; },
     get isDefault() { return this.mode !== 'custom'; },
-    get base() { const remote = this.isDefault ? String(window.TTA_RESOURCE_SERVER || '') : this.res.replace(/\/+$/, ''); return location.protocol === 'tta-local:' && window.TTA_NATIVE_RESOURCE_PROXY ? ((location.protocol + '//' + location.host) + '/__resource') : remote; },
+    get base() { const remote = this.isDefault ? String(window.TTA_RESOURCE_SERVER || '') : this.res.replace(/\/+$/, ''); return NATIVE_RESOURCE_PROXY ? ((location.protocol + '//' + location.host) + '/__resource') : remote; },
     get ws() {
       if (this.isDefault) return T.wsUrl;
       const g = this.game;
@@ -140,6 +141,7 @@
     dn++; try { new Image().src = '/__d?' + encodeURIComponent(m) + '&r=' + Date.now(); } catch (e) {}
   }
   T.plog = plog;
+  plog('JS| resource route protocol=' + location.protocol + ' nativeProxy=' + NATIVE_RESOURCE_PROXY + ' server=' + (function(){try{return new URL(prefs.base).host;}catch(e){return 'unconfigured';}})());
   {
     addEventListener('error', (e) => plog('JS| page error: ' + e.message + ' @ ' + (e.filename || '') + ':' + (e.lineno || '')));
     addEventListener('unhandledrejection', (e) => plog('JS| unhandled rejection: ' + (e.reason && (e.reason.stack || e.reason.message) || e.reason)));
