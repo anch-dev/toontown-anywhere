@@ -280,6 +280,13 @@ class World:
             pass
         return None
 
+    def in_dynamic_zone(self):
+        try:
+            from toontown.hood import ZoneUtil
+            return ZoneUtil.isDynamicZone(self.place().getZoneId())
+        except Exception:
+            return False
+
     def current_canonical_zone(self):
         try:
             from toontown.hood import ZoneUtil
