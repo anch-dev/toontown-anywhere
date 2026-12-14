@@ -87,7 +87,8 @@ static void TTALog(NSString *message) {
         @"svg":@"image/svg+xml", @"woff":@"font/woff", @"woff2":@"font/woff2", @"ico":@"image/x-icon"};
     NSString *mime = types[ext] ?: @"application/octet-stream";
     NSString *encoding = ([@[@"html", @"js", @"mjs", @"css", @"json", @"svg"] containsObject:ext]) ? @"utf-8" : nil;
-    NSURLResponse *response = [[NSURLResponse alloc] initWithURL:url MIMEType:mime expectedContentLength:(NSInteger)data.length textEncodingName:encoding];
+    NSDictionary *headers = @{@"Content-Type": mime, @"Content-Length": [NSString stringWithFormat:@"%lu", (unsigned long)data.length], @"Cache-Control": @"no-store"};
+    NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:headers];
     [task didReceiveResponse:response];
     [task didReceiveData:data];
     [task didFinish];
