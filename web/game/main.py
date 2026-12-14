@@ -53,6 +53,12 @@ sys.stderr = _Tee(sys.stderr)
 
 print("web: starting, cwd =", os.getcwd(), "python", sys.version.split()[0])
 sys.path.insert(0, os.getcwd())
+# Pygbag must see this import at module scope to package the pure-Python OTP replacement.
+# Keep the game directory on sys.path even when the native wrapper chooses a different cwd.
+_GAME_DIR = os.path.dirname(os.path.abspath(__file__))
+if _GAME_DIR not in sys.path:
+    sys.path.insert(0, _GAME_DIR)
+import otpy.install as _tta_otpy_install
 TTA = platform.window.tta
 # Import every bot module from the local Pygbag package up front. This both forces the
 # bundler to include the complete engine and exposes a runtime check for native-app builds.
@@ -111,6 +117,7 @@ for _name in ("pdb", "bdb", "cmd", "profile", "cProfile", "pstats", "tkinter", "
             _stub_module("dbm.dumb")
 
 import panda3d.core as _c
+import otpy.dnaparser as _tta_otpy_dnaparser
 
 
 class _Anything:
@@ -974,13 +981,11 @@ async def main():
     try:
         # Open Toontown: the compiled libotp / libtoontown are replaced by our pure-Python versions
         TTA_mark("importing otpy")
-        import otpy.install
-        otpy.install.install()
+        _tta_otpy_install.install()
         try:
             _install_smooth_walk()
         except BaseException:
             print("web: smooth walking not installed", traceback.format_exc())
-        import otpy.dnaparser
 
         def _dna_model_hook(np):
             is_char = False
@@ -988,7 +993,7 @@ async def main():
             apply_uber(np)
             boost_decals(np)
             sharpen_world_textures(np)
-        otpy.dnaparser.MODEL_HOOK = _dna_model_hook
+        _tta_otpy_dnaparser.MODEL_HOOK = _dna_model_hook
         TTA_mark("otpy installed")
         from panda3d.core import loadPrcFile
         loadPrcFile("etc/Configrc.prc")
