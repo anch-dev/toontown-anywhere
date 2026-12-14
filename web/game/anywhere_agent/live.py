@@ -95,6 +95,11 @@ class World:
                 name = _g(dna, "name")
                 if not name:
                     continue
+                quest_kind = quest.__class__.__name__
+                if quest_kind.startswith("Skelecog") and not _g(suit, "isSkeleton", 0):
+                    continue
+                if quest_kind.startswith("SkeleRevive") and not (_g(suit, "getSkeleRevives", lambda: 0)() > 0):
+                    continue
                 if cog_type is not Quests.Any and cog_type != Quests.Any:
                     if cog_type in ("c", "l", "m", "s"):
                         if SuitDNA.getSuitDept(name) != cog_type:
@@ -275,6 +280,8 @@ class World:
     def navigation_goal(self, target_zone):
         """Pick the next real link tunnel toward a quest zone; re-plan after every zone transition."""
         try:
+            if not isinstance(target_zone, int) or target_zone <= 0:
+                return None
             from toontown.hood import ZoneUtil
             place = self.place()
             current = ZoneUtil.getCanonicalZoneId(place.getZoneId())
@@ -337,13 +344,14 @@ class World:
             zone_id = _g(place, "zoneId")
             if hasattr(quest, "isLocationMatch") and zone_id is not None and not quest.isLocationMatch(zone_id):
                 return None
+            from toontown.quest import Quests
             wanted_track = quest.getBuildingTrack()
             wanted_floors = quest.getNumFloors()
             doors = self.objects("DistributedDoor")
             here = self.pos()
             choices = []
             for building in self.objects("DistributedBuilding"):
-                if _g(building, "track") != wanted_track:
+                if wanted_track is not Quests.Any and _g(building, "track") != wanted_track:
                     continue
                 floors = _g(building, "numFloors", None)
                 if floors is not None and floors != wanted_floors:
