@@ -139,16 +139,23 @@ class Agent:
                     return ("npc", entry.to_npc)
             elif kind in ("BuildingQuest", "BuildingNewbieQuest"):
                 self._status = "task needs building automation"
-            elif kind.startswith("Cog") or kind.startswith("Skelecog"):
-                target = self.world.nearest_cog(quest)
-                if target is not None:
-                    self.say("task target -> nearby Cog")
-                    return ("object", target)
-                self._status = "waiting for matching Cog in this street"
-            elif kind == "RecoverItemQuest":
-                self._status = "recovery task needs item-specific adapter"
-            elif kind in ("DeliverGagQuest", "TrackChoiceQuest"):
-                self._status = "task needs inventory or choice action"
+            else:
+                try:
+                    from toontown.quest import Quests
+                    is_cog_task = isinstance(quest, Quests.CogQuest)
+                except Exception:
+                    is_cog_task = kind.startswith(("Cog", "Skelecog"))
+                special = ("VPQuest", "VPNewbieQuest", "CFOQuest", "CFONewbieQuest", "SupervisorQuest", "SupervisorNewbieQuest", "ForemanQuest", "ForemanNewbieQuest")
+                if is_cog_task and kind not in special:
+                    target = self.world.nearest_cog(quest)
+                    if target is not None:
+                        self.say("task target -> matching Cog")
+                        return ("object", target)
+                    self._status = "waiting for matching Cog in this street"
+                elif kind == "RecoverItemQuest":
+                    self._status = "recovery task needs item-specific adapter"
+                elif kind in ("DeliverGagQuest", "TrackChoiceQuest"):
+                    self._status = "task needs inventory or choice action"
         return None
 
     def _target_pos(self):
