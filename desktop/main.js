@@ -162,12 +162,19 @@ function runSelfTest(win) {
     const url = win.webContents.getURL();
     if (!url.startsWith('tta-local://app/index.html')) return;
     try {
-      await new Promise((r) => setTimeout(r, 4000));
-      const info = await win.webContents.executeJavaScript(
-        '({title: document.title, canvases: document.querySelectorAll("canvas").length, botRequested: new URLSearchParams(location.search).get("bot") === "1", resourceServer: window.TTA_RESOURCE_SERVER || "", ' +
-        'webgl: !!(function(){try{return document.createElement("canvas").getContext("webgl2")||document.createElement("canvas").getContext("webgl")}catch(e){return null}})(), ' +
-        'ua: navigator.userAgent})');
-      if (!info.botRequested || !info.resourceServer || !info.webgl || info.canvases < 1) throw new Error('bundled runtime, WebGL, or bot startup flag missing: ' + JSON.stringify(info));
+      let info = null;
+      for (let attempt = 0; attempt < 30; attempt++) {
+        info = await win.webContents.executeJavaScript(
+          '({title: document.title, canvases: document.querySelectorAll("canvas").length, botRequested: new URLSearchParams(location.search).get("bot") === "1", ' +
+          'botEngineBundled: !!(window.tta && window.tta.botEngineBundled), resourceServer: window.TTA_RESOURCE_SERVER || "", ' +
+          'webgl: !!(function(){try{return document.createElement("canvas").getContext("webgl2")||document.createElement("canvas").getContext("webgl")}catch(e){return null}})(), ' +
+          'ua: navigator.userAgent})');
+        if (info.botEngineBundled) break;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      if (!info.botRequested || !info.botEngineBundled || !info.resourceServer || !info.webgl || info.canvases < 1) {
+        throw new Error('bundled runtime, bot modules, WebGL, or server configuration missing: ' + JSON.stringify(info));
+      }
       clearTimeout(timer);
       finish(true, JSON.stringify(info) + ' version=' + app.getVersion());
     } catch (e) {
