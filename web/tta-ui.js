@@ -111,6 +111,10 @@
   let dn = 0;
   // Test sessions: open the page with ?log=1 (kept for the rest of the visit) and everything the game prints, plus any page error or crash
   // message, is sent to the server's /__log, where it is saved with the time and this device's address.
+  // The bundled iOS client has a native log bridge. Always forward bounded startup
+  // checkpoints there, even when full verbose logging (?log=1) is disabled.
+  const NATIVE_DIAGNOSTICS = location.protocol === 'tta-local:' &&
+    !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ttaLog);
   let LOGGING = location.port === '8001' || location.port === '8002';
   try {
     if (/[?&]log=1/.test(location.search)) sessionStorage.setItem('tta.log', '1');
@@ -135,9 +139,13 @@
     try { navigator.sendBeacon('/__log', m); } catch (e) {}
   }
   function plog(m) {
-    if (LOGGING) {
+    // Always capture startup-stage checkpoints and fatal JS errors in the bundled iOS
+    // client. Full console/Python/performance logging remains opt-in with ?log=1.
+    const nativeStartupLine = NATIVE_DIAGNOSTICS &&
+      /^JS\\| (startup |page error|unhandled rejection)/.test(String(m));
+    if (LOGGING || nativeStartupLine) {
       // On iOS, sendBeacon('/__log') is not a real route in the local scheme handler.
-      // Use the native WKScriptMessageHandler so startup/unzip diagnostics actually reach the shareable log.
+      // Use the native WKScriptMessageHandler so diagnostics reach the shareable log.
       try {
         const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ttaLog;
         if (bridge) bridge.postMessage(String(m).slice(0, 1200));
