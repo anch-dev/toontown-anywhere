@@ -5,6 +5,23 @@
   const ICONS = window.TTA_ICONS || {};
   const DEFAULT = { name: 'Toontown: Anywhere', host: 'toontown.puffsco.com' };
   const LS = (() => { try { return window.localStorage; } catch (e) { return { getItem() { return null; }, setItem() {}, removeItem() {} }; } })();
+  // iOS WKURLSchemeHandler proxies resource requests through the app's own origin.
+  // This avoids WebKit CORS restrictions while keeping the selected server authoritative.
+  if (location.protocol === 'tta-local:' && window.TTA_NATIVE_RESOURCE_PROXY) {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+      const raw = typeof input === 'string' ? input : (input && input.url) || '';
+      if (typeof raw === 'string' && raw.indexOf(location.origin + '/__resource/') === 0) {
+        let remote = LS.getItem('tta_srv_mode') === 'custom' ? (LS.getItem('tta_srv_res') || '') : String(window.TTA_RESOURCE_SERVER || '');
+        remote = remote.trim().replace(/\\/+$/, '');
+        if (remote && !/^https?:\\/\\//i.test(remote)) remote = 'https://' + remote;
+        const headers = new Headers((init && init.headers) || (input instanceof Request ? input.headers : undefined));
+        headers.set('X-TTA-Resource-Base', remote);
+        init = Object.assign({}, init || {}, { headers });
+      }
+      return nativeFetch(input, init);
+    };
+  }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // Native/desktop bundles are served locally; game assets and the WebSocket use the selected game server.
   try {
@@ -61,7 +78,7 @@
     get res() { return LS.getItem('tta_srv_res') || ''; },
     get game() { return LS.getItem('tta_srv_game') || ''; },
     get isDefault() { return this.mode !== 'custom'; },
-    get base() { return this.isDefault ? String(window.TTA_RESOURCE_SERVER || '') : this.res.replace(/\/+$/, ''); },
+    get base() { const remote = this.isDefault ? String(window.TTA_RESOURCE_SERVER || '') : this.res.replace(/\/+$/, ''); return location.protocol === 'tta-local:' && window.TTA_NATIVE_RESOURCE_PROXY ? (location.origin + '/__resource') : remote; },
     get ws() {
       if (this.isDefault) return T.wsUrl;
       const g = this.game;
