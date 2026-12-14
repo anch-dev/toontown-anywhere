@@ -1035,9 +1035,14 @@ async def main():
         print("web: ToontownStart returned; base =", getattr(builtins, "base", None))
         _full_precision_shader(builtins.base)
         _depth_reset(builtins.base)
-    except BaseException:
+    except BaseException as _startup_error:
+        _startup_trace = traceback.format_exc()
+        # Keep the actual exception visible in the compact iOS startup log. The
+        # native logger filters individual lines, so emit the complete traceback
+        # as one explicitly tagged line instead of losing its untagged continuations.
         print("web: STARTUP FAILED")
-        print(traceback.format_exc())
+        print("web: STARTUP TRACEBACK type=%s error=%s details=%s" % (
+            type(_startup_error).__name__, str(_startup_error), _startup_trace.replace("\\n", " | ").replace("\n", " | ")))
     frames = 0
     import time as _time
     import re as _re
