@@ -1,0 +1,32 @@
+name: Build bot-enabled web client
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "web/game/**"
+      - "web/patch_web.py"
+      - ".github/workflows/build-bot-client.yml"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install the web build tools
+        run: python -m pip install --upgrade pip pygbag==0.9.3 pytz
+      - name: Build the browser game
+        run: pygbag --build web/game
+      - name: Add the Toontown: Anywhere page shell
+        run: python web/patch_web.py auto
+      - name: Package the deployable page
+        run: |
+          cd web/game/build/web
+          zip -qr "$GITHUB_WORKSPACE/toontown-bot-web.zip" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: toontown-bot-web
+          path: toontown-bot-web.zip
+          if-no-files-found: error
