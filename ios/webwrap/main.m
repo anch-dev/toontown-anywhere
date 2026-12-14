@@ -35,7 +35,7 @@ static CGFloat TTARightMargin(CGRect b) {
 - (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
     NSURL *url = task.request.URL;
     NSString *relative = [url.path stringByRemovingPercentEncoding] ?: @"";
-    NSLog(@"TTA local request: %@ host=%@ path=%@", url.absoluteString, url.host, relative);
+    TTALog([NSString stringWithFormat:@"LOCAL_REQUEST url=%@ host=%@ path=%@", url.absoluteString, url.host, relative]);
     while ([relative hasPrefix:@"/"]) relative = [relative substringFromIndex:1];
     if ([relative containsString:@".."]) {
         NSError *bad = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNoPermissionsToReadFile userInfo:nil];
@@ -52,11 +52,11 @@ static CGFloat TTARightMargin(CGRect b) {
     NSData *data = [NSData dataWithContentsOfFile:file options:NSDataReadingMappedIfSafe error:&error];
     if (!data) {
         NSError *failure = error ?: [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:nil];
-        NSLog(@"TTA local file failed: %@ error=%@ (%ld)", file, failure.localizedDescription, (long)failure.code);
+        TTALog([NSString stringWithFormat:@"LOCAL_FILE_FAIL path=%@ domain=%@ code=%ld description=%@", relative, failure.domain, (long)failure.code, failure.localizedDescription]);
         [task didFailWithError:failure];
         return;
     }
-    NSLog(@"TTA local file loaded: %@ bytes=%lu", relative, (unsigned long)data.length);
+    TTALog([NSString stringWithFormat:@"LOCAL_FILE_OK path=%@ bytes=%lu", relative, (unsigned long)data.length]);
     NSString *ext = file.pathExtension.lowercaseString;
     NSDictionary *types = @{@"html":@"text/html; charset=utf-8", @"js":@"text/javascript; charset=utf-8",
         @"mjs":@"text/javascript; charset=utf-8", @"css":@"text/css; charset=utf-8", @"json":@"application/json",
@@ -75,7 +75,7 @@ static CGFloat TTARightMargin(CGRect b) {
 
 @interface WebVC : UIViewController <WKNavigationDelegate, WKUIDelegate>
 @property (strong, nonatomic) WKWebView *web;
-@property (strong, nonatomic) UILabel *note;
+@property (strong, nonatomic) UILabel *note;\n@property (strong, nonatomic) UIButton *logButton;
 @end
 
 @implementation WebVC
@@ -87,6 +87,10 @@ static CGFloat TTARightMargin(CGRect b) {
     cfg.allowsInlineMediaPlayback = YES;
     cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     cfg.applicationNameForUserAgent = @"TTAWebWrap/1";
+    WKUserContentController *ucc = [[WKUserContentController alloc] init];
+    [ucc addScriptMessageHandler:self name:@"ttaLog"];
+    [ucc addUserScript:[[WKUserScript alloc] initWithSource:"(function(){function out(k,v){try{window.webkit.messageHandlers.ttaLog.postMessage(k+': '+String(v).slice(0,1200));}catch(e){}};['log','warn','error'].forEach(function(k){var old=console[k];console[k]=function(){out('JS_'+k,Array.prototype.join.call(arguments,' '));if(old)old.apply(console,arguments);};});window.addEventListener('error',function(e){out('JS_ERROR',(e.message||'')+' '+(e.filename||'')+':'+(e.lineno||''));});window.addEventListener('unhandledrejection',function(e){out('JS_REJECTION',e.reason);});var of=window.fetch;window.fetch=function(){var u=arguments[0]&&arguments[0].url||arguments[0];out('FETCH_START',u);return of.apply(this,arguments).then(function(r){out('FETCH_RESULT',u+' status='+r.status);return r;},function(e){out('FETCH_FAIL',u+' '+e);throw e;});};var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){this.__ttaUrl=u;out('XHR_START',m+' '+u);this.addEventListener('loadend',function(){out('XHR_END',this.__ttaUrl+' status='+this.status);});return xo.apply(this,arguments);};})();" injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
+    cfg.userContentController = ucc;
     cfg.websiteDataStore = [WKWebsiteDataStore defaultDataStore];       // persistent storage for settings and cached game assets
     [cfg setURLSchemeHandler:[[TTALocalSchemeHandler alloc] init] forURLScheme:@"tta-local"];
     self.web = [[WKWebView alloc] initWithFrame:self.view.bounds configuration:cfg];
@@ -110,7 +114,7 @@ static CGFloat TTARightMargin(CGRect b) {
     self.note.layer.cornerRadius = 8; self.note.clipsToBounds = YES;
     self.note.adjustsFontSizeToFitWidth = YES; self.note.minimumScaleFactor = 0.6;
     self.note.hidden = YES;
-    [self.view addSubview:self.note];
+    [self.view addSubview:self.note];\n    self.logButton = [UIButton buttonWithType:UIButtonTypeSystem];\n    [self.logButton setTitle:@"Share diagnostic log" forState:UIControlStateNormal];\n    [self.logButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];\n    self.logButton.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];\n    self.logButton.layer.cornerRadius = 8;\n    self.logButton.frame = CGRectMake(12, 12, 180, 42);\n    [self.logButton addTarget:self action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];\n    [self.view addSubview:self.logButton];\n    TTALog(@"APP_LAUNCH");
 
     [[UIApplication sharedApplication] setIdleTimerDisabled:YES];
     [self load];
@@ -132,19 +136,19 @@ static CGFloat TTARightMargin(CGRect b) {
 
 // iOS ended the page's process (almost always memory): quietly start the game page again.
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
-    NSLog(@"TTAWebWrap: web content process ended, reloading");
+    TTALog(@"WEB_CONTENT_PROCESS_TERMINATED");
     [self load];
 }
 
 - (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
-    NSLog(@"TTA navigation started: %@", webView.URL.absoluteString ?: @"(no URL)");
+    TTALog([NSString stringWithFormat:@"NAV_STARTED %@", webView.URL.absoluteString ?: @"(no URL)"]);
 }
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
-    NSLog(@"TTA navigation finished: %@", webView.URL.absoluteString ?: @"(no URL)");
+    TTALog([NSString stringWithFormat:@"NAV_FINISHED %@", webView.URL.absoluteString ?: @"(no URL)"]);
     [self showNote:@"Client page loaded"];
 }
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    NSLog(@"TTA provisional navigation failed: domain=%@ code=%ld description=%@ userInfo=%@", error.domain, (long)error.code, error.localizedDescription, error.userInfo);
+    TTALog([NSString stringWithFormat:@"NAV_PROVISIONAL_FAIL domain=%@ code=%ld description=%@ userInfo=%@", error.domain, (long)error.code, error.localizedDescription, error.userInfo]);
     NSString *detail = [NSString stringWithFormat:@"Load error %ld: %@", (long)error.code, error.localizedDescription ?: error.domain];
     [self showNote:detail];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self load]; });
@@ -158,7 +162,7 @@ static CGFloat TTARightMargin(CGRect b) {
         handler(WKNavigationActionPolicyCancel);
         return;
     }
-    handler(WKNavigationActionPolicyAllow);
+    TTALog([NSString stringWithFormat:@"NAV_POLICY scheme=%@ host=%@ type=%ld", u.scheme, u.host, (long)action.navigationType]);\n    handler(WKNavigationActionPolicyAllow);
 }
 
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)c forNavigationAction:(WKNavigationAction *)a windowFeatures:(WKWindowFeatures *)f {
@@ -181,7 +185,7 @@ static CGFloat TTARightMargin(CGRect b) {
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    self.web.frame = self.view.bounds;
+    self.web.frame = self.view.bounds;\n    self.logButton.frame = CGRectMake(12, 12, 180, 42);
     // top up the right safe-area margin to what TTARightMargin asks for (the system's own value is left as it is)
     UIEdgeInsets add = self.additionalSafeAreaInsets;
     CGFloat inherent = self.view.safeAreaInsets.right - add.right;
@@ -203,7 +207,7 @@ static CGFloat TTARightMargin(CGRect b) {
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)o {
     NSError *e = nil;
     [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:&e];      // sound plays with the silent switch on, as in the native app
-    [[AVAudioSession sharedInstance] setActive:YES error:&e];
+    [[AVAudioSession sharedInstance] setActive:YES error:&e];\n    TTALog([NSString stringWithFormat:@"APP_AUDIO_SESSION error=%@", e.localizedDescription ?: @"none"]);
     return YES;
 }
 @end
