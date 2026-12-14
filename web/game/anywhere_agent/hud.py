@@ -34,7 +34,6 @@ class Hud:
             parent=builtins.base.a2dTopRight, command=self.toggle_menu,
             frameColor=(0.12, 0.18, 0.28, 0.92),
             text_fg=(1, 1, 1, 1), relief=1)
-        builtins.base.accept("f8", agent.toggle)
         builtins.base.accept("f9", self.toggle_menu)
 
     def toggle_menu(self):
