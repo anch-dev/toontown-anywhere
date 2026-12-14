@@ -532,7 +532,7 @@
     async function fill(min) {
       while (len - pos < min) {
         const r = await reader.read();
-        if (r.done) return false;
+        if (r.done) { plog('JS| startup unzip-stream-eof bytes=' + shifted + ' buffered=' + (len - pos)); return false; }
         const v = r.value;
         onBytes(v.length);
         if (tap) tap(v);
@@ -559,7 +559,8 @@
       if (!name.endsWith('/')) onEntry(name, buf.subarray(pos, pos + csize), shifted + pos);
       pos += csize;
     }
-    try { await reader.cancel(); } catch (e) { /* ignore */ }
+    plog('JS| startup unzip-parser-finished shifted=' + shifted + ' buffered=' + (len - pos));
+    try { await reader.cancel(); plog('JS| startup unzip-reader-cancelled'); } catch (e) { plog('JS| startup unzip-reader-cancel-error ' + e); }
   }
   async function downloadAll() {
     const bootAt = Number.isFinite(T.bootStart) ? T.bootStart : performance.now();
@@ -585,7 +586,7 @@
     const cachePrepAt = performance.now();
     let cache = null;
     plog('JS| startup cache-open begin cacheAPI=' + (typeof caches !== 'undefined'));
-    try { if (typeof caches !== 'undefined' && !/nocache/.test(location.search)) cache = await caches.open('ttr-packs-v1'); } catch (e) { cache = null; plog('JS| startup cache-open failed ' + e); }
+    try { if (location.protocol !== 'tta-local:' && typeof caches !== 'undefined' && !/nocache/.test(location.search)) cache = await caches.open('ttr-packs-v1'); else if (location.protocol === 'tta-local:') plog('JS| startup cache-api disabled for custom scheme; using IndexedDB'); } catch (e) { cache = null; plog('JS| startup cache-open failed ' + e); }
     plog('JS| startup cache-open end store=' + (cache ? 'cache-api' : 'indexeddb') + ' ms=' + Math.round(performance.now() - cachePrepAt));
     store.cache = cache;
     if (LOWMEM && !cache) {            // low-memory mode needs the browser to keep the packs: check that it does
@@ -652,6 +653,7 @@
         if (LAZYFS && !path.startsWith('_code/') && data.length >= LZ_MIN) { fsLazy(dest, key, off, data.length); return; }
         fsWrite(dest, data.slice());
       }, chunks ? (v) => chunks.push(v) : null);
+      plog('JS| startup unpack-stream-returned name=' + name + ' bytes=' + packBytes + ' entries=' + packEntries + ' fsBytes=' + MEM.fsBytes);
       plog('JS| startup unpack-end name=' + name + ' bytes=' + packBytes + '/' + size + ' entries=' + packEntries + ' elapsedMs=' + Math.round(performance.now() - packAt));
       if (putP) {
         // Cache persistence is useful for later launches and lazy audio, but it must never hold the game
