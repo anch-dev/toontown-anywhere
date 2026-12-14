@@ -138,7 +138,16 @@ static void TTALog(NSString *message) {
     self.note.layer.cornerRadius = 8; self.note.clipsToBounds = YES;
     self.note.adjustsFontSizeToFitWidth = YES; self.note.minimumScaleFactor = 0.6;
     self.note.hidden = YES;
-    [self.view addSubview:self.note];\n    self.logButton = [UIButton buttonWithType:UIButtonTypeSystem];\n    [self.logButton setTitle:@"Share diagnostic log" forState:UIControlStateNormal];\n    [self.logButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];\n    self.logButton.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];\n    self.logButton.layer.cornerRadius = 8;\n    self.logButton.frame = CGRectMake(12, 12, 180, 42);\n    [self.logButton addTarget:self action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];\n    [self.view addSubview:self.logButton];\n    TTALog(@"APP_LAUNCH");
+    [self.view addSubview:self.note];
+    self.logButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.logButton setTitle:@"Share diagnostic log" forState:UIControlStateNormal];
+    [self.logButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.logButton.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
+    self.logButton.layer.cornerRadius = 8;
+    self.logButton.frame = CGRectMake(12, 12, 180, 42);
+    [self.logButton addTarget:self action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.logButton];
+    TTALog(@"APP_LAUNCH");
 
     [[UIApplication sharedApplication] setIdleTimerDisabled:YES];
     [self load];
@@ -154,6 +163,17 @@ static void TTALog(NSString *message) {
 }
 - (void)userContentController:(WKUserContentController *)u didReceiveScriptMessage:(WKScriptMessage *)m { TTALog([NSString stringWithFormat:@"WEB %@", m.body]); }
 
+- (void)shareLog {
+    NSString *path = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"tta-diagnostics.txt"];
+    NSURL *url = [NSURL fileURLWithPath:path];
+    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
+    vc.popoverPresentationController.sourceView = self.logButton;
+    vc.popoverPresentationController.sourceRect = self.logButton.bounds;
+    [self presentViewController:vc animated:YES completion:nil];
+}
+- (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
+    TTALog([NSString stringWithFormat:@"WEB %@", message.body]);
+}
 - (void)load {
     TTALog(@"LOAD requested: tta-local://app/index.html");
     NSURL *page = [NSURL URLWithString:@"tta-local://app/index.html?install=0&bot=1"];
@@ -221,6 +241,7 @@ static void TTALog(NSString *message) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     self.web.frame = self.view.bounds;
+    self.logButton.frame = CGRectMake(12, 12, 180, 42);
     self.logButton.frame = CGRectMake(12, self.view.safeAreaInsets.top + 10, 150, 42);\n    self.logButton.frame = CGRectMake(12, 12, 180, 42);
     // top up the right safe-area margin to what TTARightMargin asks for (the system's own value is left as it is)
     UIEdgeInsets add = self.additionalSafeAreaInsets;
