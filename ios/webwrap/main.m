@@ -22,6 +22,16 @@ static CGFloat TTARightMargin(CGRect b) {
     return r;
 }
 
+static void TTALog(NSString *message) {
+    NSString *line = [NSString stringWithFormat:@"%@ %@\n", [[NSDate date] description], message ?: @""];
+    NSLog(@"%@", message);
+    NSURL *docs = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
+    NSURL *url = [docs URLByAppendingPathComponent:@"Toontown-Diagnostics.txt"];
+    NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:url.path];
+    if (!h) { [line writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil]; return; }
+    [h seekToEndOfFile]; [h writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; [h closeFile];
+}
+
 @interface TTALocalSchemeHandler : NSObject <WKURLSchemeHandler>
 @property (nonatomic, copy) NSString *root;
 @end
@@ -73,9 +83,10 @@ static CGFloat TTARightMargin(CGRect b) {
 }
 @end
 
-@interface WebVC : UIViewController <WKNavigationDelegate, WKUIDelegate>
+@interface WebVC : UIViewController <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property (strong, nonatomic) WKWebView *web;
-@property (strong, nonatomic) UILabel *note;\n@property (strong, nonatomic) UIButton *logButton;
+@property (strong, nonatomic) UILabel *note;
+@property (strong, nonatomic) UIButton *logButton;\n@property (strong, nonatomic) UIButton *logButton;
 @end
 
 @implementation WebVC
@@ -85,6 +96,11 @@ static CGFloat TTARightMargin(CGRect b) {
     self.view.backgroundColor = [UIColor colorWithRed:0.35 green:0.62 blue:0.95 alpha:1];
     WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
     cfg.allowsInlineMediaPlayback = YES;
+    WKUserContentController *ucc = [[WKUserContentController alloc] init];
+    [ucc addScriptMessageHandler:self name:@"ttaLog"];
+    NSString *probe = @"(function(){function send(k,v){try{window.webkit.messageHandlers.ttaLog.postMessage(k+' '+String(v));}catch(e){}}window.addEventListener('error',function(e){send('JS_ERROR',e.message+' at '+e.filename+':'+e.lineno);});window.addEventListener('unhandledrejection',function(e){send('PROMISE_REJECTION',e.reason&&e.reason.stack||e.reason);});['warn','error'].forEach(function(k){var old=console[k];console[k]=function(){send('CONSOLE_'+k.toUpperCase(),Array.prototype.join.call(arguments,' '));if(old)old.apply(console,arguments);};});})();";
+    [ucc addUserScript:[[WKUserScript alloc] initWithSource:probe injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
+    cfg.userContentController = ucc;
     cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     cfg.applicationNameForUserAgent = @"TTAWebWrap/1";
     WKUserContentController *ucc = [[WKUserContentController alloc] init];
@@ -105,6 +121,14 @@ static CGFloat TTARightMargin(CGRect b) {
     self.web.scrollView.bounces = NO;
     if (@available(iOS 16.4, *)) self.web.inspectable = YES;           // Safari's Develop menu can attach
     [self.view addSubview:self.web];
+    self.logButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.logButton setTitle:@"Share diagnostics" forState:UIControlStateNormal];
+    [self.logButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.logButton.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
+    self.logButton.layer.cornerRadius = 8;
+    [self.logButton addTarget:self action:@selector(shareDiagnostics) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.logButton];
+    TTALog(@"APP STARTED; diagnostics initialized");
 
     self.note = [[UILabel alloc] init];
     self.note.font = [UIFont boldSystemFontOfSize:14];
@@ -120,7 +144,18 @@ static CGFloat TTARightMargin(CGRect b) {
     [self load];
 }
 
+- (void)shareDiagnostics {
+    NSURL *docs = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
+    NSURL *url = [docs URLByAppendingPathComponent:@"Toontown-Diagnostics.txt"];
+    TTALog(@"USER REQUESTED DIAGNOSTIC EXPORT");
+    UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
+    if (a.popoverPresentationController) a.popoverPresentationController.sourceView = self.logButton;
+    [self presentViewController:a animated:YES completion:nil];
+}
+- (void)userContentController:(WKUserContentController *)u didReceiveScriptMessage:(WKScriptMessage *)m { TTALog([NSString stringWithFormat:@"WEB %@", m.body]); }
+
 - (void)load {
+    TTALog(@"LOAD requested: tta-local://app/index.html");
     NSURL *page = [NSURL URLWithString:@"tta-local://app/index.html?install=0&bot=1"];
     [self.web loadRequest:[NSURLRequest requestWithURL:page cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:60]];
 }
@@ -185,7 +220,8 @@ static CGFloat TTARightMargin(CGRect b) {
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    self.web.frame = self.view.bounds;\n    self.logButton.frame = CGRectMake(12, 12, 180, 42);
+    self.web.frame = self.view.bounds;
+    self.logButton.frame = CGRectMake(12, self.view.safeAreaInsets.top + 10, 150, 42);\n    self.logButton.frame = CGRectMake(12, 12, 180, 42);
     // top up the right safe-area margin to what TTARightMargin asks for (the system's own value is left as it is)
     UIEdgeInsets add = self.additionalSafeAreaInsets;
     CGFloat inherent = self.view.safeAreaInsets.right - add.right;
