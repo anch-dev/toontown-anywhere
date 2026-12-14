@@ -1,9 +1,12 @@
 'use strict';
 // Toontown: Anywhere desktop client. The Pygbag/WASM game runtime and bot engine are packaged in ./client.
 // The selected server supplies normal game assets and the live game connection, never the bot implementation.
-const { app, BrowserWindow, Menu, screen, session, shell, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, Menu, screen, session, shell, powerSaveBlocker, protocol, net } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const { pathToFileURL } = require('url');
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'tta-local', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 
 app.setName('TTAnywhere');
 
@@ -14,7 +17,7 @@ function argValue(name) {
   return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : null;
 }
 const SERVER = (argValue('--server') || process.env.TTA_SERVER || DEFAULT_SERVER).replace(/\/+$/, '');
-const CLIENT_PAGE = path.join(__dirname, 'client', 'index.html');
+const CLIENT_ROOT = path.resolve(__dirname, 'client');
 let SERVER_HOST = 'toontown.puffsco.com';
 try { SERVER_HOST = new URL(SERVER).hostname; } catch (e) { /* keep the default */ }
 
@@ -37,7 +40,7 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 function isOurs(u) {
   try {
     const p = new URL(u);
-    if (p.protocol === 'about:' || p.protocol === 'blob:' || p.protocol === 'data:' || p.protocol === 'file:') return true;
+    if (p.protocol === 'about:' || p.protocol === 'blob:' || p.protocol === 'data:' || p.protocol === 'tta-local:') return true;
     if (p.protocol !== 'https:' && p.protocol !== 'http:') return false;
     return p.hostname === SERVER_HOST || p.hostname.endsWith('.puffsco.com') || p.hostname === 'puffsco.com';
   } catch (e) { return false; }
@@ -119,7 +122,7 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => { if (!isOurs(url)) { e.preventDefault(); openOutside(url); } });
 
   // The game shell and bot engine are local. Only the selected server's game services require a connection.
-  const loadClient = () => win.loadFile(CLIENT_PAGE, { query: { install: '0', bot: '1', resource: SERVER } });
+  const loadClient = () => win.loadURL('tta-local://app/index.html?install=0&bot=1&resource=' + encodeURIComponent(SERVER));
 
   // no connection: reload the bundled client (the game UI will report service connection problems)
   let retry = null;
@@ -154,10 +157,10 @@ function runSelfTest(win) {
     try { if (out) fs.writeFileSync(out, line + '\n'); } catch (e) { /* ignore */ }
     app.exit(ok ? 0 : 1);
   };
-  const timer = setTimeout(() => finish(false, 'timed out waiting for bundled client ' + CLIENT_PAGE), 90000);
+  const timer = setTimeout(() => finish(false, 'timed out waiting for bundled client ' + CLIENT_ROOT), 90000);
   win.webContents.on('did-finish-load', async () => {
     const url = win.webContents.getURL();
-    if (!url.startsWith('file:') || !url.includes('/client/index.html')) return;
+    if (!url.startsWith('tta-local://app/index.html')) return;
     try {
       await new Promise((r) => setTimeout(r, 4000));
       const info = await win.webContents.executeJavaScript(
@@ -189,7 +192,17 @@ function startNormally() {
       mainWindow.focus();
     }
   });
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    await protocol.handle('tta-local', async (request) => {
+      try {
+        const pathname = decodeURIComponent(new URL(request.url).pathname).replace(/^\\/+/, '');
+        const file = path.resolve(CLIENT_ROOT, pathname);
+        if (file !== CLIENT_ROOT && !file.startsWith(CLIENT_ROOT + path.sep)) return new Response('Forbidden', { status: 403 });
+        return await net.fetch(pathToFileURL(file).toString());
+      } catch (e) {
+        return new Response('Not found', { status: 404 });
+      }
+    });
     if (IS_MAC) {
       Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }]));
       const iconFile = path.join(__dirname, 'assets', 'icon.png');
