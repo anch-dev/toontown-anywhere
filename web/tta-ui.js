@@ -61,7 +61,7 @@
     get res() { return LS.getItem('tta_srv_res') || ''; },
     get game() { return LS.getItem('tta_srv_game') || ''; },
     get isDefault() { return this.mode !== 'custom'; },
-    get base() { return this.isDefault ? String(window.TTA_RESOURCE_SERVER || '').replace(/\\/+$/, '') : this.res.replace(/\\/+$/, ''); },
+    get base() { return this.isDefault ? String(window.TTA_RESOURCE_SERVER || '') : this.res.replace(/\/+$/, ''); },
     get ws() {
       if (this.isDefault) return T.wsUrl;
       const g = this.game;
