@@ -1096,8 +1096,22 @@ async def main():
     _tsweep = {"at": _time.perf_counter()}            # last sweep of unused textures
     _sf = {"n": 0}                                    # how many steps have raised
     _pf = {"last": None, "dts": [], "steps": []}      # frame timing: how long frames take, and how much of that is the game's own step
+    try:
+        _bot_want = "bot=1" in str(platform.window.location.search)
+    except BaseException:
+        _bot_want = False
+    _bot = {"want": _bot_want, "done": False}
     while True:
         b = getattr(builtins, "base", None)
+        if b is not None and _bot["want"] and not _bot["done"]:
+            _bot["done"] = True
+            try:
+                import anywhere_agent.boot as _bot_boot
+                _bot_boot.install()
+                print("web: test bot installed (paused; F8 or the BOT button toggles it)")
+            except BaseException:
+                import traceback as _tb
+                print("web: test bot failed to install\\n" + _tb.format_exc())
         if b is not None:
             try:
                 _t0 = _time.perf_counter()
