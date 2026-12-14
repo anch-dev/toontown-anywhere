@@ -15,7 +15,6 @@ if ws == "auto":
         _u = urlsplit(resource_server)
         ws = ("wss" if _u.scheme == "https" else "ws") + "://" + _u.netloc + "/ws"
     else:
-        ws = ""        # hosted build: the page works out the address itself (wss://<this site>/ws)
     ws = ""        # hosted build: the page works out the address itself (wss://<this site>/ws)
 web = os.path.join(HERE, app, "build", "web")
 index = os.path.join(web, "index.html")
@@ -32,7 +31,7 @@ if "tta-ui.js" not in s:
     s = s.replace('<meta name="viewport" content="width=device-width, initial-scale=1.0">',
                   '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no">', 1)
     s = s.replace("</head>", '<link rel="stylesheet" href="tta-ui.css">\n</head>', 1)
-    s = s.replace("</body>", '<script>window.TTA_RESOURCE_SERVER = %r; window.TTA_WS = %r;</script>\\n<script src="tta-icons.js"></script>\\n<script src="tta-audio.js"></script>\\n<script src="tta-ui.js"></script>\\n</body>' % (resource_server, ws), 1)
+    s = s.replace("</body>", '<script>window.TTA_RESOURCE_SERVER = %r; window.TTA_WS = %r;</script>\n<script src="tta-icons.js"></script>\n<script src="tta-audio.js"></script>\n<script src="tta-ui.js"></script>\n</body>' % (resource_server, ws), 1)
     open(index, "w", encoding="utf-8").write(s)
 # home-screen app: manifest, icons, iOS app tags
 import json
