@@ -30,11 +30,15 @@ class Hud:
             text="", pos=(0.03, 0.2), scale=0.032,
             fg=(0.8, 1, 0.8, 1), shadow=(0, 0, 0, 1),
             align=TextNode.ALeft, parent=builtins.base.a2dBottomLeft, mayChange=True)
+        # Large, persistent tap target for phones/tablets. Keyboard shortcuts are optional;
+        # every bot action remains reachable through this on-screen control.
         self.launcher = DirectButton(
-            text="BOT MENU", scale=0.045, pos=(-0.18, 0, -0.11),
+            text="BOT MENU", text_scale=0.052, scale=1.0,
+            frameSize=(-0.34, 0.34, -0.10, 0.10),
+            pos=(-0.40, 0, -0.16),
             parent=builtins.base.a2dTopRight, command=self.toggle_menu,
-            frameColor=(0.12, 0.18, 0.28, 0.92),
-            text_fg=(1, 1, 1, 1), relief=1)
+            frameColor=(0.12, 0.18, 0.28, 0.96),
+            text_fg=(1, 1, 1, 1), relief=1, pressEffect=1)
         builtins.base.accept("f9", self.toggle_menu)
 
     def toggle_menu(self):
