@@ -1,6 +1,14 @@
 name: ios-app
 # The iOS app bundles the Pygbag/WASM client (including the local bot engine) in Client/. Only game assets and live game traffic use the selected server.
 on:
+  push:
+    branches: [feature/client-bundled-autobot]
+    paths:
+      - "ios/**"
+      - "web/game/**"
+      - "web/patch_web.py"
+      - "web/tta-ui.js"
+      - ".github/workflows/ios-app.yml"
   workflow_call:                       # the release workflow (native-release.yml) builds the iOS app through this, so every platform is built from one tag
     inputs:
       resource_server:
@@ -37,7 +45,7 @@ permissions:
 jobs:
   app:
     runs-on: xcode-27
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -47,7 +55,7 @@ jobs:
         run: python -m pip install --upgrade pip pygbag==0.9.3 pytz
       - name: Build the bundled game client
         env:
-          RESOURCE_SERVER: ${{ inputs.resource_server }}
+          RESOURCE_SERVER: ${{ inputs.resource_server || vars.GAME_SERVER_URL || 'https://toontown.puffsco.com' }}
         run: |
           pygbag --build web/game
           python web/patch_web.py auto "$RESOURCE_SERVER"
@@ -81,7 +89,7 @@ jobs:
           python3 ios/panda_ios/make_source.py "$GITHUB_REPOSITORY" "$TAG" "$VERSION" "TTAnywhere-$VERSION.ipa" icon.png altstore.json
           gh release upload "$TAG" "TTAnywhere-$VERSION.ipa" icon.png altstore.json --clobber
       - name: Keep the IPA as a release asset (does not count against artifact storage)
-        if: ${{ inputs.release_tag == '' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag == '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
