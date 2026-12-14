@@ -1,0 +1,52 @@
+name: Clean old Actions artifacts
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Keep the newest artifact of each name and delete older copies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "/repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" --jq '.artifacts[] | [.id, .name, .created_at] | @tsv' > artifacts.tsv
+          python3 - <<'PY'
+          import collections
+          import os
+          import subprocess
+
+          rows = []
+          with open("artifacts.tsv", encoding="utf-8") as f:
+              for line in f:
+                  artifact_id, name, created_at = line.rstrip("\n").split("\t", 2)
+                  rows.append((artifact_id, name, created_at))
+
+          groups = collections.defaultdict(list)
+          for row in rows:
+              groups[row[1]].append(row)
+
+          keep = set()
+          for name, artifacts in groups.items():
+              artifacts.sort(key=lambda item: item[2], reverse=True)
+              keep.add(artifacts[0][0])
+              print(f"Keeping newest {name}: artifact {artifacts[0][0]}")
+
+          deleted = 0
+          for artifact_id, name, created_at in rows:
+              if artifact_id in keep:
+                  continue
+              subprocess.run(
+                  ["gh", "api", "--method", "DELETE",
+                   f"/repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{artifact_id}"],
+                  check=True,
+              )
+              deleted += 1
+              print(f"Deleted old artifact {artifact_id} ({name}, {created_at})")
+
+          print(f"Cleanup complete: deleted {deleted}; retained {len(keep)} newest artifact(s), one per name.")
+          PY
