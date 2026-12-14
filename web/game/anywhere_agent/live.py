@@ -374,9 +374,67 @@ class World:
             if not callable(handler):
                 return False
             handler(None)
+            self._active_npc_id = npc_id
             return True
         except Exception:
             return False
+
+    def npc_interaction_tick(self, selected_quest_id=None):
+        """Advance NPC quest pages and make explicit quest/track choices through the client's own handlers."""
+        if self.place_state() != "quest":
+            self._active_npc_id = None
+            return None
+        npc_id = getattr(self, "_active_npc_id", None)
+        npc = self.npc(npc_id) if npc_id is not None else None
+        if npc is None:
+            return "Waiting for the NPC response."
+        try:
+            quest_gui = _g(npc, "questChoiceGui")
+            if quest_gui is not None:
+                posters = _g(quest_gui, "questChoicePosters", []) or []
+                choices = []
+                for poster in posters:
+                    button = _g(poster, "chooseButton")
+                    args = _g(button, "extraArgs", []) or []
+                    if args:
+                        choices.append(args[0])
+                if choices:
+                    choice = selected_quest_id if selected_quest_id in choices else choices[0]
+                    npc.sendChooseQuest(choice)
+                    return "Selected NPC task offer %s." % choice
+                return "Waiting for NPC task choices."
+            track_gui = _g(npc, "trackChoiceGui")
+            if track_gui is not None:
+                posters = _g(track_gui, "trackChoicePosters", []) or []
+                tracks = []
+                for poster in posters:
+                    button = _g(poster, "chooseButton")
+                    args = _g(button, "extraArgs", []) or []
+                    if args:
+                        tracks.append(args[0])
+                if tracks:
+                    try:
+                        counts = [(sum(self.num_item(track, level) for level in range(7)), track) for track in tracks]
+                        choice = max(counts)[1]
+                    except Exception:
+                        choice = tracks[0]
+                    npc.sendChooseTrack(choice)
+                    return "Selected gag track %s." % choice
+                return "Waiting for gag-track choices."
+            event = npc.uniqueName("doneChatPage")
+            accepting = _g(npc, "isAccepting")
+            if callable(accepting) and accepting(event):
+                builtins.messenger.send(event)
+                return "Advanced NPC dialogue."
+            movie = _g(npc, "curQuestMovie")
+            if movie is not None:
+                timeout = _g(movie, "timeout")
+                if callable(timeout):
+                    timeout(fFinish=1)
+                    return "Finished scripted NPC dialogue."
+            return "Waiting for NPC dialogue."
+        except Exception as exc:
+            return "NPC dialogue adapter error: %s" % exc
 
     def nearest_building_door(self, quest):
         try:
