@@ -32,13 +32,18 @@ class Hud:
             align=TextNode.ALeft, parent=builtins.base.a2dBottomLeft, mayChange=True)
         # Large, persistent tap target for phones/tablets. Keyboard shortcuts are optional;
         # every bot action remains reachable through this on-screen control.
+        # Keep the launcher directly under aspect2d rather than a2dTopRight.
+        # Some native/web safe-area anchor adjustments can move or clip a2dTopRight;
+        # an aspect2d position derived from the current aspect ratio is stable.
         self.launcher = DirectButton(
             text="BOT MENU", text_scale=0.052, scale=1.0,
             frameSize=(-0.34, 0.34, -0.10, 0.10),
-            pos=(-0.40, 0, -0.16),
-            parent=builtins.base.a2dTopRight, command=self.toggle_menu,
+            pos=(builtins.base.getAspectRatio() - 0.40, 0, 0.78),
+            parent=builtins.base.aspect2d, command=self.toggle_menu,
             frameColor=(0.12, 0.18, 0.28, 0.96),
-            text_fg=(1, 1, 1, 1), relief=1, pressEffect=1)
+            text_fg=(1, 1, 1, 1), relief=1, pressEffect=1,
+            sortOrder=10000)
+        self.launcher.setTag("anch", "1")
         builtins.base.accept("f9", self.toggle_menu)
 
     def toggle_menu(self):
