@@ -608,7 +608,7 @@
         if (cache) {
           const [x, y] = resp.body.tee();
           body = x;
-          putP = cache.put(key, new Response(y, { headers: { 'content-type': 'application/zip' } })).catch(() => {});
+          putP = cache.put(key, new Response(y, { headers: { 'content-type': 'application/zip' } })).then(() => true).catch((e) => { plog('JS| startup cache-save failed name=' + name + ' error=' + e); return false; });
         } else { body = resp.body; chunks = []; }
       } else body = resp.body;
       const source = fresh ? 'network' : (blob ? 'indexeddb' : 'cache-api');
@@ -636,7 +636,7 @@
         fsWrite(dest, data.slice());
       }, chunks ? (v) => chunks.push(v) : null);
       plog('JS| startup unpack-end name=' + name + ' bytes=' + packBytes + '/' + size + ' entries=' + packEntries + ' elapsedMs=' + Math.round(performance.now() - packAt));
-      if (putP) await putP;
+      if (putP) {\n        // Cache persistence is useful for later launches and lazy audio, but it must never hold the game\n        // at the end of a completed extraction forever (WKWebView Cache API can leave put() pending).\n        const saved = await Promise.race([putP, sleep(10000).then(() => false)]);\n        if (!saved) plog('JS| startup cache-save delayed name=' + name + ' continuing without waiting');\n      }
       if (chunks) { try { await idb.put(key, new Blob(chunks, { type: 'application/zip' })); } catch (e) { console.warn('could not save ' + name, e); } chunks = null; }
       done++; upd(fromNet);
       plog('JS| mem pack ' + name + ' loaded (' + mb(size) + ' MB, ' + (fresh ? 'downloaded' : 'from the saved copy') + '); game files in memory so far ' + mbs(MEM.fsBytes) + ' MB, ' + MEM.stubs + ' music stubs');
