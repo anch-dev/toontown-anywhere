@@ -166,6 +166,14 @@ class Agent:
                 pass
         return None
 
+    def _route_to_zone(self, zone_id):
+        route = self.world.navigation_goal(zone_id) if zone_id is not None else None
+        if route is None:
+            return None
+        origin, event, next_zone = route
+        self.say("travel route -> zone %s" % next_zone)
+        return ("tunnel", origin, event, next_zone)
+
     def _quest_goal(self):
         entries = quest_view.parse(self.world.raw_quests())
         if self.selected_quest_id is not None:
@@ -184,13 +192,21 @@ class Agent:
             kind = quest.__class__.__name__
             if kind in ("VisitQuest", "DeliverItemQuest"):
                 if entry.to_npc is not None:
-                    self.say("%s -> NPC %s" % (kind, entry.to_npc))
-                    return ("npc", entry.to_npc)
+                    if self.world.npc(entry.to_npc) is not None:
+                        self.say("%s -> NPC %s" % (kind, entry.to_npc))
+                        return ("npc", entry.to_npc)
+                    route = self._route_to_zone(self.world.npc_zone(entry.to_npc))
+                    if route is not None:
+                        return route
+                    self._status = "waiting for target NPC zone or NPC load"
             elif kind in ("BuildingQuest", "BuildingNewbieQuest"):
                 door = self.world.nearest_building_door(quest)
                 if door is not None:
                     self.say("building task -> matching building")
                     return ("building", door)
+                route = self._route_to_zone(quest.getLocation())
+                if route is not None:
+                    return route
                 self._status = "waiting for matching building in this street"
             else:
                 try:
@@ -204,6 +220,9 @@ class Agent:
                     if target is not None:
                         self.say("task target -> matching Cog")
                         return ("object", target)
+                    route = self._route_to_zone(quest.getLocation())
+                    if route is not None:
+                        return route
                     self._status = "waiting for matching Cog in this street"
                 elif kind == "RecoverItemQuest":
                     try:
@@ -213,12 +232,18 @@ class Agent:
                             if spot is not None:
                                 self.say("recovery task -> fishing spot")
                                 return ("fishspot", spot)
+                            route = self._route_to_zone(quest.getLocation())
+                            if route is not None:
+                                return route
                             self._status = "waiting for a fishing spot in this area"
                         else:
                             target = self.world.nearest_recovery_cog(quest)
                             if target is not None:
                                 self.say("recovery task -> matching Cog")
                                 return ("object", target)
+                            route = self._route_to_zone(quest.getLocation())
+                            if route is not None:
+                                return route
                             self._status = "waiting for matching recovery Cogs"
                     except Exception:
                         self._status = "recovery task adapter unavailable"
@@ -245,6 +270,11 @@ class Agent:
         if g[0] == "fishspot":
             try:
                 return self.world.fishing_spot_pos(g[1])
+            except Exception:
+                return None
+        if g[0] == "tunnel":
+            try:
+                return self.world.tunnel_pos(g[1])
             except Exception:
                 return None
         npc = self.world.npc(g[1])
@@ -278,6 +308,13 @@ class Agent:
                 else:
                     self.say("fishing spot is not ready")
                     self._status = "waiting for fishing spot"
+            elif arrived_goal and arrived_goal[0] == "tunnel":
+                if self.world.enter_tunnel(arrived_goal[2]):
+                    self.say("using tunnel toward zone %s" % arrived_goal[3])
+                    self._status = "changing zone"
+                else:
+                    self.say("tunnel is not ready")
+                    self._status = "waiting for tunnel"
             else:
                 self.say("arrived (%s)" % (arrived_goal,))
                 self._status = "arrived"
