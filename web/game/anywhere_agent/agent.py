@@ -72,6 +72,7 @@ class Agent:
                 title = quest.getString() if quest is not None else "Task"
             except Exception:
                 title = "Task"
+            title = title if len(title) <= 42 else title[:39] + "..."
             options.append("%s | %s" % (entry.quest_id, title))
         return options
 
