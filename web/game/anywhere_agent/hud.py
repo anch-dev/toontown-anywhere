@@ -16,6 +16,7 @@ class Hud:
         self._Label = DirectLabel
         self._V4 = VBase4
         self._TextNode = TextNode
+        self._OnscreenText = OnscreenText
         self._panel = None
         self._menu_labels = []
         self._menu_buttons = []
@@ -77,13 +78,13 @@ class Hud:
         self._button("AUTO TASKS: OFF", (-0.43, 0, 0.08), self.agent.toggle_auto_quests, 0.72)
         self._button("AUTO BATTLES: ON", (0.43, 0, 0.08), self.agent.toggle_auto_battle, 0.72)
         self._label("TASK QUEUE", (-0.82, 0, -0.12), 0.043, (0.55, 0.78, 1, 1))
-        self._queue = OnscreenText(
+        self._queue = self._OnscreenText(
             text="Loading tasks...", pos=(-0.80, -0.27), scale=0.034,
             fg=(0.92, 0.94, 1, 1), shadow=(0, 0, 0, 0.8),
             align=TextNode.ALeft, mayChange=True, parent=self._panel)
         self._menu_labels.append(self._queue)
         self._label("ACTIVITY", (-0.82, 0, -0.57), 0.043, (0.55, 0.78, 1, 1))
-        self._activity = OnscreenText(
+        self._activity = self._OnscreenText(
             text="", pos=(-0.80, -0.68), scale=0.031,
             fg=(0.75, 0.9, 0.78, 1), shadow=(0, 0, 0, 0.8),
             align=TextNode.ALeft, mayChange=True, parent=self._panel)
@@ -105,9 +106,9 @@ class Hud:
 
     def _button_text(self, auto_quests, auto_battle):
         # The two mode buttons are stable references in creation order.
-        if len(self._menu_buttons) >= 4:
-            self._menu_buttons[2]["text"] = "AUTO TASKS: " + ("ON" if auto_quests else "OFF")
-            self._menu_buttons[3]["text"] = "AUTO BATTLES: " + ("ON" if auto_battle else "OFF")
+        if len(self._menu_buttons) >= 5:
+            self._menu_buttons[3]["text"] = "AUTO TASKS: " + ("ON" if auto_quests else "OFF")
+            self._menu_buttons[4]["text"] = "AUTO BATTLES: " + ("ON" if auto_battle else "OFF")
 
     def update(self, status, log_lines, target_pos, my_pos):
         self.text.setText(status)
