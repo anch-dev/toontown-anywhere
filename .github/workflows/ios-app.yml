@@ -48,6 +48,12 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Verify verbose diagnostic export is present
+        run: |
+          grep -q 'Share diagnostic log' ios/webwrap/main.m
+          grep -q 'Toontown-Diagnostics.txt' ios/webwrap/main.m
+          grep -q 'WKScriptMessageHandler' ios/webwrap/main.m
+          grep -q 'WS_CONNECT' ios/webwrap/main.m
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
