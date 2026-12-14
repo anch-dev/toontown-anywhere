@@ -87,7 +87,7 @@ class Agent:
         self.say("Task selection: " + (str(self.selected_quest_id) if self.selected_quest_id is not None else "all active tasks"))
 
     def activity_summary(self):
-        return "Bot: %s | Tasks: %s | Battles: %s | Cog grind: %s\\n%s" % (
+        return "Bot: %s | Tasks: %s | Battles: %s | Cog grind: %s\n%s" % (
             "PAUSED" if self.paused else "RUNNING",
             "ON" if self.auto_quests else "OFF",
             "ON" if self.auto_battle else "OFF",
