@@ -51,6 +51,27 @@ jobs:
               --notes "Windows: download TTAnywhere-Setup.exe (not code-signed yet, so SmartScreen may warn: More info, then Run anyway). macOS: download TTAnywhere-mac-universal.dmg (not notarized yet, so right-click -> Open or allow in Privacy & Security). Linux and Steam Deck: download TTAnywhere-x86_64.AppImage, make it executable and run it. Android: download TTAnywhere.apk (or add the repo to Obtainium). iPhone and iPad: add the source https://github.com/${{ github.repository }}/releases/latest/download/altstore.json to SideStore or AltStore. Installed apps update themselves."
           fi
 
+  client:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build the local game runtime and bot engine
+        run: |
+          python -m pip install --upgrade pip pygbag==0.9.3 pytz
+          pygbag --build web/game
+          python web/patch_web.py auto https://toontown.puffsco.com
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tta-client
+          path: web/game/build/web/
+          include-hidden-files: true
+          if-no-files-found: error
+
   ios:
     needs: prepare
     if: github.ref_type == 'tag' || inputs.ios
@@ -71,12 +92,16 @@ jobs:
       release_tag: ${{ github.ref_type == 'tag' && format('v{0}', needs.prepare.outputs.version) || '' }}
 
   windows:
-    needs: prepare
+    needs: [prepare, client]
     runs-on: windows-latest
     defaults:
       run:
         shell: bash
     steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tta-client
+          path: desktop/client
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
@@ -146,9 +171,13 @@ jobs:
         run: gh release upload "v$VERSION" desktop/release/* --clobber
 
   linux:
-    needs: prepare
+    needs: [prepare, client]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tta-client
+          path: desktop/client
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
@@ -219,10 +248,14 @@ jobs:
         run: gh release upload "v$VERSION" desktop/release/* --clobber
 
   macos:
-    needs: prepare
+    needs: [prepare, client]
     if: github.ref_type == 'tag' || inputs.macos
     runs-on: macos-latest
     steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tta-client
+          path: desktop/client
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
