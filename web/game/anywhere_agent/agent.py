@@ -17,6 +17,7 @@ class Agent:
         self.goal = None                 # ("point", x, y, z) | ("npc", npc_id)
         self.auto_quests = False
         self.auto_battle = True
+        self.selected_quest_id = None
         self.held = set()
         self.stuck = StuckDetector(clock=clock)
         self.guard = HumanGuard(world.input_is_set, world.physical_down)
@@ -56,6 +57,28 @@ class Agent:
 
     def quest_summary(self):
         return self.world.quest_summary()
+
+    def quest_options(self):
+        options = ["All active tasks"]
+        for entry in quest_view.parse(self.world.raw_quests()):
+            quest = self.world.quest(entry.quest_id)
+            try:
+                title = quest.getString() if quest is not None else "Task"
+            except Exception:
+                title = "Task"
+            options.append("%s | %s" % (entry.quest_id, title))
+        return options
+
+    def select_task_label(self, label):
+        if not label or label == "All active tasks":
+            self.selected_quest_id = None
+        else:
+            try:
+                self.selected_quest_id = int(str(label).split("|", 1)[0].strip())
+            except Exception:
+                self.selected_quest_id = None
+        self.goal = None
+        self.say("Task selection: " + (str(self.selected_quest_id) if self.selected_quest_id is not None else "all active tasks"))
 
     def activity_summary(self):
         return "Bot: %s | Tasks: %s | Battles: %s\\n%s" % (
@@ -130,6 +153,8 @@ class Agent:
 
     def _fish_task(self):
         for entry in quest_view.parse(self.world.raw_quests()):
+            if self.selected_quest_id is not None and entry.quest_id != self.selected_quest_id:
+                continue
             quest = self.world.quest(entry.quest_id)
             if quest is None or quest.__class__.__name__ != "RecoverItemQuest":
                 continue
@@ -143,6 +168,12 @@ class Agent:
 
     def _quest_goal(self):
         entries = quest_view.parse(self.world.raw_quests())
+        if self.selected_quest_id is not None:
+            entries = [entry for entry in entries if entry.quest_id == self.selected_quest_id]
+            if not entries:
+                self.selected_quest_id = None
+                self.say("Selected task is no longer active; returning to automatic task order")
+                entries = quest_view.parse(self.world.raw_quests())
         for entry in entries:
             if self.world.complete(entry) and entry.to_npc is not None:
                 self.say("task complete -> return to NPC %s" % entry.to_npc)
