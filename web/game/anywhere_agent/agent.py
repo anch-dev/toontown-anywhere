@@ -191,6 +191,9 @@ class Agent:
         return ("tunnel", origin, event, next_zone)
 
     def _quest_goal(self):
+        if self.world.in_dynamic_zone():
+            self._status = "inside an interior; waiting for the current activity to finish"
+            return None
         entries = quest_view.parse(self.world.raw_quests()) if self.auto_quests else []
         if self.selected_quest_id is not None and self.auto_quests:
             entries = [entry for entry in entries if entry.quest_id == self.selected_quest_id]
