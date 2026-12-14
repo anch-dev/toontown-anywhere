@@ -395,7 +395,10 @@ class World:
                 choices = []
                 for poster in posters:
                     button = _g(poster, "chooseButton")
-                    args = _g(button, "extraArgs", []) or []
+                    try:
+                        args = button["extraArgs"] or []
+                    except Exception:
+                        args = _g(button, "extraArgs", []) or []
                     if args:
                         choices.append(args[0])
                 if choices:
@@ -409,7 +412,10 @@ class World:
                 tracks = []
                 for poster in posters:
                     button = _g(poster, "chooseButton")
-                    args = _g(button, "extraArgs", []) or []
+                    try:
+                        args = button["extraArgs"] or []
+                    except Exception:
+                        args = _g(button, "extraArgs", []) or []
                     if args:
                         tracks.append(args[0])
                 if tracks:
