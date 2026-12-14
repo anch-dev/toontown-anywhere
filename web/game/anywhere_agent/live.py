@@ -45,6 +45,93 @@ class World:
     def raw_quests(self):
         return _g(self.av, "quests", []) or []
 
+    def quest(self, quest_id):
+        try:
+            from toontown.quest import Quests
+            return Quests.getQuest(quest_id)
+        except Exception:
+            return None
+
+    def quest_lines(self):
+        from anywhere_agent.quest_view import parse
+        lines = []
+        for entry in parse(self.raw_quests()):
+            q = self.quest(entry.quest_id)
+            if q is None:
+                lines.append("Task %s: details unavailable" % entry.quest_id)
+                continue
+            try:
+                title = q.getString()
+            except Exception:
+                title = q.__class__.__name__
+            try:
+                progress = q.getProgressString(self.av, list(entry))
+                if progress:
+                    title += " - " + progress
+            except Exception:
+                pass
+            lines.append(title)
+        return lines
+
+    def quest_summary(self):
+        lines = self.quest_lines()
+        return "\n".join("- " + line for line in lines[:5]) if lines else "No active ToonTasks detected."
+
+    def nearest_cog(self, quest):
+        """Find a live street Cog matching the active CogQuest's location/type/level constraints."""
+        try:
+            from toontown.quest import Quests
+            from toontown.suit import SuitDNA
+            place = self.place()
+            zone_id = _g(place, "zoneId")
+            if hasattr(quest, "isLocationMatch") and zone_id is not None and not quest.isLocationMatch(zone_id):
+                return None
+            cog_type = quest.getCogType() if hasattr(quest, "getCogType") else Quests.Any
+            min_level = quest.getCogLevel() if hasattr(quest, "getCogLevel") else 1
+            here = self.pos()
+            choices = []
+            for suit in self.objects("DistributedSuit"):
+                dna = _g(suit, "dna")
+                name = _g(dna, "name")
+                if not name:
+                    continue
+                if cog_type is not Quests.Any and cog_type != Quests.Any:
+                    if cog_type in ("c", "l", "m", "s"):
+                        if SuitDNA.getSuitDept(name) != cog_type:
+                            continue
+                    elif name != cog_type:
+                        continue
+                level_fn = _g(suit, "getActualLevel")
+                level = level_fn() if callable(level_fn) else _g(suit, "level", 1)
+                if level < min_level:
+                    continue
+                hp = _g(suit, "currHP", 1)
+                if hp <= 0:
+                    continue
+                pos = self.obj_pos(suit)
+                dist2 = sum((pos[i] - here[i]) ** 2 for i in range(3))
+                choices.append((dist2, suit))
+            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+        except Exception:
+            return None
+
+    def interact_npc(self, npc_id):
+        """Enter the same NPC interaction path used by the game's collision trigger."""
+        npc = self.npc(npc_id)
+        place = self.place()
+        if npc is None or place is None:
+            return False
+        try:
+            if place.fsm.getCurrentState().getName() not in ("walk", "swim"):
+                return False
+            handler = _g(npc, "handleCollisionSphereEnter")
+            if not callable(handler):
+                return False
+            handler(None)
+            return True
+        except Exception:
+            return False
+
     # ---- place / battle ----
     def place(self):
         pg = _g(builtins.base.cr, "playGame")
