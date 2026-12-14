@@ -9,6 +9,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 app = "game"       # the folder that holds main.py, built by pygbag into game/build/web
 ws = sys.argv[1] if len(sys.argv) > 1 else "ws://localhost:8766"
 resource_server = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("TTA_RESOURCE_SERVER", "")
+if resource_server:
+    from urllib.parse import urlsplit
+    _resource = urlsplit(resource_server.strip())
+    if _resource.scheme not in ("http", "https") or not _resource.netloc:
+        raise SystemExit("TTA_RESOURCE_SERVER must be an absolute http(s) URL")
+    resource_server = _resource.scheme + "://" + _resource.netloc
 if ws == "auto":
     if resource_server:
         from urllib.parse import urlsplit
