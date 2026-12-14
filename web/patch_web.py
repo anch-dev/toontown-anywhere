@@ -69,6 +69,13 @@ if "apple-touch-icon" not in s:
 open(index, "w", encoding="utf-8").write(s)
 for f in ("tta-ui.css", "tta-ui.js", "tta-audio.js", "tta-vorbis.js", "sw.js"):
     shutil.copy(os.path.join(HERE, f), os.path.join(web, f))
+# CSS-relative UI artwork/fonts normally resolve under the hosted /_ui directory. The app page is local, so use the selected resource server.
+if resource_server:
+    css_path = os.path.join(web, "tta-ui.css")
+    css = open(css_path, encoding="utf-8").read()
+    css = css.replace("url(\"_ui/", "url(\"" + resource_server + "/_ui/")
+    css = css.replace("url(_ui/", "url(" + resource_server + "/_ui/")
+    open(css_path, "w", encoding="utf-8").write(css)
 icons = {}
 for name in ("discord", "reddit", "facebook", "sprint"):
     icons[name] = "data:image/png;base64," + base64.b64encode(open(os.path.join(HERE, "icons", name + ".png"), "rb").read()).decode()
