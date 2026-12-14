@@ -19,6 +19,7 @@ class Agent:
         self.auto_battle = True
         self.auto_cog_grind = False
         self.selected_quest_id = None
+        self._visited_zones = set()
         self.held = set()
         self.stuck = StuckDetector(clock=clock)
         self.guard = HumanGuard(world.input_is_set, world.physical_down)
@@ -175,10 +176,17 @@ class Agent:
         return None
 
     def _route_to_zone(self, zone_id):
-        route = self.world.navigation_goal(zone_id) if zone_id is not None else None
+        current = self.world.current_canonical_zone()
+        if current is not None:
+            self._visited_zones.add(current)
+        route = self.world.navigation_goal(zone_id, avoid_zones=self._visited_zones)
+        if route is None and (not isinstance(zone_id, int) or zone_id <= 0):
+            self._visited_zones = {current} if current is not None else set()
+            route = self.world.navigation_goal(zone_id, avoid_zones=self._visited_zones)
         if route is None:
             return None
         origin, event, next_zone = route
+        self._visited_zones.add(next_zone)
         self.say("travel route -> zone %s" % next_zone)
         return ("tunnel", origin, event, next_zone)
 
@@ -273,7 +281,11 @@ class Agent:
             if target is not None:
                 self.say("Cog grind -> nearest live Cog")
                 return ("object", target)
-            self._status = "waiting for a live Cog in this street"
+            route = self._route_to_zone(None)
+            if route is not None:
+                self._status = "roaming to find Cogs"
+                return route
+            self._status = "waiting for a live Cog in this area"
         return None
 
     def _target_pos(self):
