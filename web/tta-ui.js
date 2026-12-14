@@ -11,7 +11,7 @@
     const nativeFetch = window.fetch.bind(window);
     window.fetch = function (input, init) {
       const raw = typeof input === 'string' ? input : (input && input.url) || '';
-      if (typeof raw === 'string' && raw.indexOf(location.origin + '/__resource/') === 0) {
+      if (typeof raw === 'string' && raw.indexOf((location.protocol + '//' + location.host) + '/__resource/') === 0) {
         let remote = LS.getItem('tta_srv_mode') === 'custom' ? (LS.getItem('tta_srv_res') || '') : String(window.TTA_RESOURCE_SERVER || '');
         remote = remote.trim().replace(/\\/+$/, '');
         if (remote && !/^https?:\\/\\//i.test(remote)) remote = 'https://' + remote;
@@ -78,7 +78,7 @@
     get res() { return LS.getItem('tta_srv_res') || ''; },
     get game() { return LS.getItem('tta_srv_game') || ''; },
     get isDefault() { return this.mode !== 'custom'; },
-    get base() { const remote = this.isDefault ? String(window.TTA_RESOURCE_SERVER || '') : this.res.replace(/\/+$/, ''); return location.protocol === 'tta-local:' && window.TTA_NATIVE_RESOURCE_PROXY ? (location.origin + '/__resource') : remote; },
+    get base() { const remote = this.isDefault ? String(window.TTA_RESOURCE_SERVER || '') : this.res.replace(/\/+$/, ''); return location.protocol === 'tta-local:' && window.TTA_NATIVE_RESOURCE_PROXY ? ((location.protocol + '//' + location.host) + '/__resource') : remote; },
     get ws() {
       if (this.isDefault) return T.wsUrl;
       const g = this.game;
