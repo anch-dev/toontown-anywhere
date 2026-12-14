@@ -1,6 +1,6 @@
 # Toontown Anywhere Autobot
 
-The bot is an optional layer on the existing Toontown: Anywhere client. It is installed only when the web client is launched with `bot=1`, and it starts paused. It does not replace the login page, authentication, renderer, or game controls.
+The bot is a client-side feature. The iOS and desktop app builds package the Pygbag runtime and `anywhere_agent` Python modules locally; the selected game server does not deliver or execute the bot implementation. The app launches its bundled client with `bot=1`, and automation starts paused. The server still handles normal authentication, game assets, and live game protocol traffic.
 
 ## In-game controls
 
@@ -29,4 +29,4 @@ The menu provides:
 
 This is an incremental autonomous task engine, not a universal solver for every quest class. Boss objectives, gag-delivery/inventory tasks, some special NPC/HQ turn-ins, and other one-off minigame or scripted objectives still need dedicated adapters. When the active quest has no supported adapter, the status line reports that rather than pretending the task is running.
 
-The bot must be deployed with this bot-enabled web client build. A normal unmodified Toontown: Anywhere page ignores the bot integration even if the URL contains `bot=1`.
+The bot must be included in the app's bundled Pygbag client at build time. The installed app does not need the selected server to host bot files, menus, or automation scripts. The server must still provide a compatible Toontown game service and its normal assets.
