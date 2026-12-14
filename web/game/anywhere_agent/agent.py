@@ -141,6 +141,10 @@ class Agent:
             return self._draw(None)
         self._battle_seen = None
         if self.auto_quests:
+            npc_status = w.npc_interaction_tick(self.selected_quest_id)
+            if npc_status:
+                self._status = npc_status
+                return self._draw(None)
             fish_task = self._fish_task()
             if fish_task and (w.active_fishing_spot() is not None or w.fishing_entry_pending()):
                 self._status = w.fish_task_tick(*fish_task)
