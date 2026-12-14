@@ -23,7 +23,8 @@ static CGFloat TTARightMargin(CGRect b) {
 }
 
 static void TTALog(NSString *message) {
-    NSString *line = [NSString stringWithFormat:@"%@ %@\n", [[NSDate date] description], message ?: @""];
+    NSString *line = [NSString stringWithFormat:@"%@ %@
+", [[NSDate date] description], message ?: @""];
     NSLog(@"%@", message);
     NSURL *docs = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
     NSURL *url = [docs URLByAppendingPathComponent:@"Toontown-Diagnostics.txt"];
@@ -86,7 +87,7 @@ static void TTALog(NSString *message) {
 @interface WebVC : UIViewController <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property (strong, nonatomic) WKWebView *web;
 @property (strong, nonatomic) UILabel *note;
-@property (strong, nonatomic) UIButton *logButton;\n@property (strong, nonatomic) UIButton *logButton;
+@property (strong, nonatomic) UIButton *logButton;
 @end
 
 @implementation WebVC
@@ -96,11 +97,7 @@ static void TTALog(NSString *message) {
     self.view.backgroundColor = [UIColor colorWithRed:0.35 green:0.62 blue:0.95 alpha:1];
     WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
     cfg.allowsInlineMediaPlayback = YES;
-    WKUserContentController *ucc = [[WKUserContentController alloc] init];
-    [ucc addScriptMessageHandler:self name:@"ttaLog"];
-    NSString *probe = @"(function(){function send(k,v){try{window.webkit.messageHandlers.ttaLog.postMessage(k+' '+String(v));}catch(e){}}window.addEventListener('error',function(e){send('JS_ERROR',e.message+' at '+e.filename+':'+e.lineno);});window.addEventListener('unhandledrejection',function(e){send('PROMISE_REJECTION',e.reason&&e.reason.stack||e.reason);});['warn','error'].forEach(function(k){var old=console[k];console[k]=function(){send('CONSOLE_'+k.toUpperCase(),Array.prototype.join.call(arguments,' '));if(old)old.apply(console,arguments);};});})();";
-    [ucc addUserScript:[[WKUserScript alloc] initWithSource:probe injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
-    cfg.userContentController = ucc;
+
     cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     cfg.applicationNameForUserAgent = @"TTAWebWrap/1";
     WKUserContentController *ucc = [[WKUserContentController alloc] init];
@@ -121,50 +118,14 @@ static void TTALog(NSString *message) {
     self.web.scrollView.bounces = NO;
     if (@available(iOS 16.4, *)) self.web.inspectable = YES;           // Safari's Develop menu can attach
     [self.view addSubview:self.web];
-    self.logButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.logButton setTitle:@"Share diagnostics" forState:UIControlStateNormal];
-    [self.logButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    self.logButton.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
-    self.logButton.layer.cornerRadius = 8;
-    [self.logButton addTarget:self action:@selector(shareDiagnostics) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:self.logButton];
-    TTALog(@"APP STARTED; diagnostics initialized");
 
-    self.note = [[UILabel alloc] init];
-    self.note.font = [UIFont boldSystemFontOfSize:14];
-    self.note.textColor = [UIColor whiteColor];
-    self.note.backgroundColor = [UIColor colorWithWhite:0 alpha:0.7];
-    self.note.textAlignment = NSTextAlignmentCenter;
-    self.note.layer.cornerRadius = 8; self.note.clipsToBounds = YES;
-    self.note.adjustsFontSizeToFitWidth = YES; self.note.minimumScaleFactor = 0.6;
-    self.note.hidden = YES;
-    [self.view addSubview:self.note];
-    self.logButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.logButton setTitle:@"Share diagnostic log" forState:UIControlStateNormal];
-    [self.logButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    self.logButton.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
-    self.logButton.layer.cornerRadius = 8;
-    self.logButton.frame = CGRectMake(12, 12, 180, 42);
-    [self.logButton addTarget:self action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:self.logButton];
-    TTALog(@"APP_LAUNCH");
 
     [[UIApplication sharedApplication] setIdleTimerDisabled:YES];
     [self load];
 }
 
-- (void)shareDiagnostics {
-    NSURL *docs = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
-    NSURL *url = [docs URLByAppendingPathComponent:@"Toontown-Diagnostics.txt"];
-    TTALog(@"USER REQUESTED DIAGNOSTIC EXPORT");
-    UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
-    if (a.popoverPresentationController) a.popoverPresentationController.sourceView = self.logButton;
-    [self presentViewController:a animated:YES completion:nil];
-}
-- (void)userContentController:(WKUserContentController *)u didReceiveScriptMessage:(WKScriptMessage *)m { TTALog([NSString stringWithFormat:@"WEB %@", m.body]); }
-
 - (void)shareLog {
-    NSString *path = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"tta-diagnostics.txt"];
+    NSString *path = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"Toontown-Diagnostics.txt"];
     NSURL *url = [NSURL fileURLWithPath:path];
     UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
     vc.popoverPresentationController.sourceView = self.logButton;
@@ -217,7 +178,8 @@ static void TTALog(NSString *message) {
         handler(WKNavigationActionPolicyCancel);
         return;
     }
-    TTALog([NSString stringWithFormat:@"NAV_POLICY scheme=%@ host=%@ type=%ld", u.scheme, u.host, (long)action.navigationType]);\n    handler(WKNavigationActionPolicyAllow);
+    TTALog([NSString stringWithFormat:@"NAV_POLICY scheme=%@ host=%@ type=%ld", u.scheme, u.host, (long)action.navigationType]);
+    handler(WKNavigationActionPolicyAllow);
 }
 
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)c forNavigationAction:(WKNavigationAction *)a windowFeatures:(WKWindowFeatures *)f {
@@ -242,7 +204,6 @@ static void TTALog(NSString *message) {
     [super viewDidLayoutSubviews];
     self.web.frame = self.view.bounds;
     self.logButton.frame = CGRectMake(12, 12, 180, 42);
-    self.logButton.frame = CGRectMake(12, self.view.safeAreaInsets.top + 10, 150, 42);\n    self.logButton.frame = CGRectMake(12, 12, 180, 42);
     // top up the right safe-area margin to what TTARightMargin asks for (the system's own value is left as it is)
     UIEdgeInsets add = self.additionalSafeAreaInsets;
     CGFloat inherent = self.view.safeAreaInsets.right - add.right;
@@ -264,7 +225,8 @@ static void TTALog(NSString *message) {
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)o {
     NSError *e = nil;
     [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:&e];      // sound plays with the silent switch on, as in the native app
-    [[AVAudioSession sharedInstance] setActive:YES error:&e];\n    TTALog([NSString stringWithFormat:@"APP_AUDIO_SESSION error=%@", e.localizedDescription ?: @"none"]);
+    [[AVAudioSession sharedInstance] setActive:YES error:&e];
+    TTALog([NSString stringWithFormat:@"APP_AUDIO_SESSION error=%@", e.localizedDescription ?: @"none"]);
     return YES;
 }
 @end
