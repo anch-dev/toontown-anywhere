@@ -634,24 +634,32 @@
       plog('JS| startup unpack-begin name=' + name + ' source=' + source);
       await streamUnzip(body, (n) => {
         got += n; packBytes += n; upd(fromNet);
-        if (packBytes - lastProgressLog >= 2 * 1024 * 1024) {
+        if (packBytes - lastProgressLog >= 1024 * 1024) {
           lastProgressLog = packBytes;
           plog('JS| startup unpack-progress name=' + name + ' bytes=' + packBytes + '/' + size + ' entries=' + packEntries + ' filesMB=' + mbs(MEM.fsBytes));
         }
       }, (path, data, off) => {
         packEntries++;
-        if (packEntries === 1 || packEntries % 500 === 0) plog('JS| startup unpack-entry name=' + name + ' entries=' + packEntries + ' last=' + path);
+        if (packEntries === 1 || packEntries % 250 === 0) plog('JS| startup unpack-entry name=' + name + ' entries=' + packEntries + ' last=' + path);
         const dest = path.startsWith('_code/') ? ASSETS + path.slice(6) : ASSETS + 'resources/' + path;
+        const traceLarge = data.length >= 512 * 1024;
+        if (traceLarge) plog('JS| startup unpack-large-entry-begin name=' + name + ' path=' + path + ' bytes=' + data.length + ' entries=' + packEntries);
         if (LOWMEM && data.length > LAZY_MIN && path.includes('/audio/') && path.endsWith('.ogg') && !path.startsWith('_code/')) {
           lazy.set(dest, { key, off, size: data.length });
           let stub = data.slice();
           if (data.length > STUB_HEAD + STUB_TAIL) { stub = new Uint8Array(STUB_HEAD + STUB_TAIL); stub.set(data.subarray(0, STUB_HEAD), 0); stub.set(data.subarray(data.length - STUB_TAIL), STUB_HEAD); }
           fsWrite(dest, stub);
           MEM.stubs++; MEM.savedBytes += data.length - stub.length;
+          if (traceLarge) plog('JS| startup unpack-large-entry-end name=' + name + ' path=' + path + ' mode=audio-stub fsBytes=' + MEM.fsBytes);
           return;
         }
-        if (LAZYFS && !path.startsWith('_code/') && data.length >= LZ_MIN) { fsLazy(dest, key, off, data.length); return; }
+        if (LAZYFS && !path.startsWith('_code/') && data.length >= LZ_MIN) {
+          fsLazy(dest, key, off, data.length);
+          if (traceLarge) plog('JS| startup unpack-large-entry-end name=' + name + ' path=' + path + ' mode=lazy fsBytes=' + MEM.fsBytes);
+          return;
+        }
         fsWrite(dest, data.slice());
+        if (traceLarge) plog('JS| startup unpack-large-entry-end name=' + name + ' path=' + path + ' mode=write fsBytes=' + MEM.fsBytes);
       }, chunks ? (v) => chunks.push(v) : null);
       plog('JS| startup unpack-stream-returned name=' + name + ' bytes=' + packBytes + ' entries=' + packEntries + ' fsBytes=' + MEM.fsBytes);
       plog('JS| startup unpack-end name=' + name + ' bytes=' + packBytes + '/' + size + ' entries=' + packEntries + ' elapsedMs=' + Math.round(performance.now() - packAt));
