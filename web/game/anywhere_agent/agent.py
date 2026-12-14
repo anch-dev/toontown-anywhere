@@ -17,6 +17,7 @@ class Agent:
         self.goal = None                 # ("point", x, y, z) | ("npc", npc_id)
         self.auto_quests = False
         self.auto_battle = True
+        self.auto_cog_grind = False
         self.selected_quest_id = None
         self.held = set()
         self.stuck = StuckDetector(clock=clock)
@@ -55,6 +56,11 @@ class Agent:
         self.auto_battle = not self.auto_battle
         self.say("Auto battles " + ("enabled" if self.auto_battle else "disabled"))
 
+    def toggle_auto_cog_grind(self):
+        self.auto_cog_grind = not self.auto_cog_grind
+        self.goal = None
+        self.say("Cog grinding " + ("enabled" if self.auto_cog_grind else "disabled"))
+
     def quest_summary(self):
         return self.world.quest_summary()
 
@@ -81,10 +87,11 @@ class Agent:
         self.say("Task selection: " + (str(self.selected_quest_id) if self.selected_quest_id is not None else "all active tasks"))
 
     def activity_summary(self):
-        return "Bot: %s | Tasks: %s | Battles: %s\\n%s" % (
+        return "Bot: %s | Tasks: %s | Battles: %s | Cog grind: %s\\n%s" % (
             "PAUSED" if self.paused else "RUNNING",
             "ON" if self.auto_quests else "OFF",
             "ON" if self.auto_battle else "OFF",
+            "ON" if self.auto_cog_grind else "OFF",
             self.log[-1] if self.log else "No recent activity")
 
     def goto(self, x, y, z=0.0):
@@ -249,6 +256,12 @@ class Agent:
                         self._status = "recovery task adapter unavailable"
                 elif kind in ("DeliverGagQuest", "TrackChoiceQuest"):
                     self._status = "task needs inventory or choice action"
+        if self.auto_cog_grind:
+            target = self.world.nearest_cog(None)
+            if target is not None:
+                self.say("Cog grind -> nearest live Cog")
+                return ("object", target)
+            self._status = "waiting for a live Cog in this street"
         return None
 
     def _target_pos(self):
