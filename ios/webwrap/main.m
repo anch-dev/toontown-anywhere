@@ -35,8 +35,10 @@ static void TTALog(NSString *message) {
     [h seekToEndOfFile]; [h writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; [h closeFile];
 }
 
-@interface TTALocalSchemeHandler : NSObject <WKURLSchemeHandler>
+@interface TTALocalSchemeHandler : NSObject <WKURLSchemeHandler, NSURLSessionDataDelegate>
 @property (nonatomic, copy) NSString *root;
+@property (nonatomic, strong) NSURLSession *proxySession;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, id<WKURLSchemeTask>> *proxyTasks;
 @end
 
 @implementation TTALocalSchemeHandler
@@ -45,6 +47,11 @@ static void TTALog(NSString *message) {
     if (self) {
         NSString *bundleRoot = [[NSBundle mainBundle] resourcePath];
         _root = [[[bundleRoot stringByAppendingPathComponent:@"Client"] stringByStandardizingPath] stringByResolvingSymlinksInPath];
+        _proxyTasks = [NSMutableDictionary dictionary];
+        NSURLSessionConfiguration *sessionConfig = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        sessionConfig.timeoutIntervalForRequest = 45.0;
+        sessionConfig.timeoutIntervalForResource = 600.0;
+        _proxySession = [NSURLSession sessionWithConfiguration:sessionConfig delegate:self delegateQueue:[NSOperationQueue mainQueue]];
         BOOL isDir = NO;
         BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:_root isDirectory:&isDir];
         TTALog([NSString stringWithFormat:@"LOCAL_ROOT path=%@ exists=%@ isDirectory=%@", _root, exists ? @"yes" : @"no", isDir ? @"yes" : @"no"]);
@@ -56,6 +63,15 @@ static void TTALog(NSString *message) {
     NSString *relative = [url.path stringByRemovingPercentEncoding] ?: @"";
     TTALog([NSString stringWithFormat:@"LOCAL_REQUEST url=%@ host=%@ path=%@", url.absoluteString, url.host, relative]);
     while ([relative hasPrefix:@"/"]) relative = [relative substringFromIndex:1];
+    // Pygbag emits a tiny environment beacon at /__d; it is telemetry, not a bundled file.
+    if ([relative isEqualToString:@"__d"]) {
+        NSHTTPURLResponse *empty = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:204 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+        [task didReceiveResponse:empty]; [task didFinish]; return;
+    }
+    if ([relative hasPrefix:@"__resource/"]) {
+        [self startResourceProxyForTask:task relativePath:[relative substringFromIndex:@"__resource/".length]];
+        return;
+    }
     if ([relative containsString:@".."]) {
         NSError *bad = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNoPermissionsToReadFile userInfo:nil];
         [task didFailWithError:bad];
@@ -93,8 +109,73 @@ static void TTALog(NSString *message) {
     [task didReceiveData:data];
     [task didFinish];
 }
+- (void)startResourceProxyForTask:(id<WKURLSchemeTask>)schemeTask relativePath:(NSString *)relativePath {
+    NSString *base = [schemeTask.request valueForHTTPHeaderField:@"X-TTA-Resource-Base"];
+    NSURLComponents *target = [NSURLComponents componentsWithString:base ?: @""];
+    if (![target.scheme.lowercaseString isEqualToString:@"https"] && ![target.scheme.lowercaseString isEqualToString:@"http"]) target = nil;
+    if (!target.host.length || target.user.length || target.password.length || [relativePath containsString:@".."]) target = nil;
+    if (!target) {
+        TTALog([NSString stringWithFormat:@"RESOURCE_PROXY_REJECT path=%@", relativePath]);
+        NSError *e = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorBadURL userInfo:@{NSLocalizedDescriptionKey:@"Invalid resource server address"}];
+        [schemeTask didFailWithError:e]; return;
+    }
+    NSString *prefix = [target.path stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/"]];
+    target.path = [NSString stringWithFormat:@"/%@/%@", prefix, relativePath];
+    target.query = schemeTask.request.URL.query;
+    target.fragment = nil;
+    NSURL *remoteURL = target.URL;
+    if (!remoteURL) { [schemeTask didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorBadURL userInfo:nil]]; return; }
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:remoteURL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:600.0];
+    request.HTTPMethod = schemeTask.request.HTTPMethod ?: @"GET";
+    request.HTTPBody = schemeTask.request.HTTPBody;
+    NSMutableDictionary *headers = [NSMutableDictionary dictionary];
+    [schemeTask.request.allHTTPHeaderFields enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *value, BOOL *stop) {
+        NSString *lower = key.lowercaseString;
+        if (![lower isEqualToString:@"x-tta-resource-base"] && ![lower isEqualToString:@"origin"] && ![lower isEqualToString:@"referer"] && ![lower isEqualToString:@"host"] && ![lower isEqualToString:@"content-length"]) headers[key] = value;
+    }];
+    request.allHTTPHeaderFields = headers;
+    NSURLSessionDataTask *dataTask = [self.proxySession dataTaskWithRequest:request];
+    @synchronized (self) { self.proxyTasks[@(dataTask.taskIdentifier)] = schemeTask; }
+    TTALog([NSString stringWithFormat:@"RESOURCE_PROXY_START %@ %@", request.HTTPMethod, remoteURL.absoluteString]);
+    [dataTask resume];
+}
+- (id<WKURLSchemeTask>)schemeTaskForDataTask:(NSURLSessionTask *)dataTask {
+    @synchronized (self) { return self.proxyTasks[@(dataTask.taskIdentifier)]; }
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask didReceiveResponse:(NSURLResponse *)response completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
+    id<WKURLSchemeTask> schemeTask = [self schemeTaskForDataTask:dataTask];
+    if (!schemeTask) { completionHandler(NSURLSessionResponseCancel); return; }
+    if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
+        NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
+        NSHTTPURLResponse *local = [[NSHTTPURLResponse alloc] initWithURL:schemeTask.request.URL statusCode:http.statusCode HTTPVersion:@"HTTP/1.1" headerFields:http.allHeaderFields];
+        [schemeTask didReceiveResponse:local];
+        TTALog([NSString stringWithFormat:@"RESOURCE_PROXY_RESPONSE status=%ld url=%@", (long)http.statusCode, response.URL.absoluteString]);
+        completionHandler(NSURLSessionResponseAllow);
+    } else {
+        completionHandler(NSURLSessionResponseCancel);
+    }
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask didReceiveData:(NSData *)data {
+    id<WKURLSchemeTask> schemeTask = [self schemeTaskForDataTask:dataTask];
+    if (schemeTask) [schemeTask didReceiveData:data];
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)dataTask didCompleteWithError:(NSError *)error {
+    id<WKURLSchemeTask> schemeTask = nil;
+    @synchronized (self) { schemeTask = self.proxyTasks[@(dataTask.taskIdentifier)]; [self.proxyTasks removeObjectForKey:@(dataTask.taskIdentifier)]; }
+    if (!schemeTask) return;
+    if (error) { TTALog([NSString stringWithFormat:@"RESOURCE_PROXY_FAIL domain=%@ code=%ld description=%@", error.domain, (long)error.code, error.localizedDescription]); [schemeTask didFailWithError:error]; }
+    else { TTALog(@"RESOURCE_PROXY_FINISHED"); [schemeTask didFinish]; }
+}
 - (void)webView:(WKWebView *)webView stopURLSchemeTask:(id<WKURLSchemeTask>)task {
-    // Each bundled file is read and returned as one bounded response; there is no background stream to cancel.
+    NSURLSessionDataTask *cancel = nil;
+    @synchronized (self) {
+        for (NSNumber *key in self.proxyTasks.allKeys) {
+            if (self.proxyTasks[key] == task) { cancel = [self.proxySession getTasksWithCompletionHandler:^(NSArray *dataTasks, NSArray *uploadTasks, NSArray *downloadTasks) {
+                for (NSURLSessionTask *t in dataTasks) if (t.taskIdentifier == key.integerValue) [t cancel];
+            }]; [self.proxyTasks removeObjectForKey:key]; break; }
+        }
+    }
+    (void)cancel;
 }
 @end
 
@@ -115,6 +196,7 @@ static void TTALog(NSString *message) {
     cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     cfg.applicationNameForUserAgent = @"TTAWebWrap/1";
     WKUserContentController *ucc = [[WKUserContentController alloc] init];
+    [ucc addUserScript:[[WKUserScript alloc] initWithSource:@"window.TTA_NATIVE_RESOURCE_PROXY=true;" injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
     [ucc addScriptMessageHandler:self name:@"ttaLog"];
     [ucc addUserScript:[[WKUserScript alloc] initWithSource:@"(function(){function out(k,v){try{window.webkit.messageHandlers.ttaLog.postMessage(k+': '+String(v).slice(0,1200));}catch(e){}};['log','warn','error'].forEach(function(k){var old=console[k];console[k]=function(){out('JS_'+k,Array.prototype.join.call(arguments,' '));if(old)old.apply(console,arguments);};});window.addEventListener('error',function(e){out('JS_ERROR',(e.message||'')+' '+(e.filename||'')+':'+(e.lineno||''));});window.addEventListener('unhandledrejection',function(e){out('JS_REJECTION',e.reason);});var of=window.fetch;window.fetch=function(){var u=arguments[0]&&arguments[0].url||arguments[0];out('FETCH_START',u);return of.apply(this,arguments).then(function(r){out('FETCH_RESULT',u+' status='+r.status);return r;},function(e){out('FETCH_FAIL',u+' '+e);throw e;});};var WS=window.WebSocket;window.WebSocket=function(u,p){out('WS_CONNECT',u);var w=new WS(u,p);w.addEventListener('open',function(){out('WS_OPEN',u);});w.addEventListener('error',function(){out('WS_ERROR',u);});w.addEventListener('close',function(e){out('WS_CLOSE',u+' code='+e.code+' reason='+e.reason);});return w;};window.WebSocket.prototype=WS.prototype;var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){this.__ttaUrl=u;out('XHR_START',m+' '+u);this.addEventListener('loadend',function(){out('XHR_END',this.__ttaUrl+' status='+this.status);});return xo.apply(this,arguments);};})();" injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
     cfg.userContentController = ucc;
