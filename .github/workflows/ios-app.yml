@@ -94,6 +94,7 @@ jobs:
         with:
           name: TTAnywhere-ipa
           path: out/TTAnywhere.ipa
+          retention-days: 1
       - name: Attach the IPA and the SideStore / AltStore source to the release
         if: ${{ inputs.release_tag != '' }}
         env:
