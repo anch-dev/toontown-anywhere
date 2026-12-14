@@ -22,6 +22,20 @@ static CGFloat TTARightMargin(CGRect b) {
     return r;
 }
 
+static void TTAAppendBoundedLog(NSString *line, NSURL *url) {
+    NSData *addition = [line dataUsingEncoding:NSUTF8StringEncoding];
+    NSMutableData *existing = [NSMutableData dataWithContentsOfURL:url];
+    if (!existing) existing = [NSMutableData data];
+    const NSUInteger limit = 64 * 1024;
+    if (existing.length + addition.length > limit) {
+        NSUInteger keep = limit > addition.length ? limit - addition.length : 0;
+        NSUInteger start = existing.length > keep ? existing.length - keep : 0;
+        NSData *tail = [existing subdataWithRange:NSMakeRange(start, existing.length - start)];
+        existing = [tail mutableCopy];
+    }
+    [existing appendData:addition];
+    [existing writeToURL:url atomically:YES];
+}
 static void TTALog(NSString *message) {
     NSString *safe = message ?: @"";
     NSArray *patterns = @[@"(?i)(password|passwd|token|authorization|cookie|sessionid)(\\s*[:=]\\s*)[^&\\s,;]+", @"(?i)(://[^:/@\\s]+:)[^@/\\s]+(@)"];
@@ -29,10 +43,13 @@ static void TTALog(NSString *message) {
     NSString *line = [NSString stringWithFormat:@"%@ %@\n", [[NSDate date] description], safe];
     NSLog(@"%@", safe);
     NSURL *docs = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
-    NSURL *url = [docs URLByAppendingPathComponent:@"Toontown-Diagnostics.txt"];
-    NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:url.path];
-    if (!h) { [line writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil]; return; }
-    [h seekToEndOfFile]; [h writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; [h closeFile];
+    TTAAppendBoundedLog(line, [docs URLByAppendingPathComponent:@"Toontown-Diagnostics.txt"]);
+    NSString *lower = safe.lowercaseString;
+    BOOL startup = [lower containsString:@"startup"] || [lower containsString:@"resource_proxy"] ||
+        [lower containsString:@"js_error"] || [lower containsString:@"js_rejection"] ||
+        [lower containsString:@"local_file_fail"] || [lower containsString:@"load requested"] ||
+        [lower containsString:@"app_launch"];
+    if (startup) TTAAppendBoundedLog(line, [docs URLByAppendingPathComponent:@"Toontown-Startup-Diagnostics.txt"]);
 }
 
 @interface TTALocalSchemeHandler : NSObject <WKURLSchemeHandler, NSURLSessionDataDelegate>
@@ -217,7 +234,7 @@ static void TTALog(NSString *message) {
     if (@available(iOS 16.4, *)) self.web.inspectable = YES;           // Safari's Develop menu can attach
     [self.view addSubview:self.web];
     self.logButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.logButton setTitle:@"Share diagnostic log" forState:UIControlStateNormal];
+    [self.logButton setTitle:@"Share startup log" forState:UIControlStateNormal];
     [self.logButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
     self.logButton.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
     self.logButton.layer.cornerRadius = 8;
@@ -231,7 +248,10 @@ static void TTALog(NSString *message) {
 }
 
 - (void)shareLog {
-    NSString *path = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"Toontown-Diagnostics.txt"];
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *compact = [docs stringByAppendingPathComponent:@"Toontown-Startup-Diagnostics.txt"];
+    NSString *full = [docs stringByAppendingPathComponent:@"Toontown-Diagnostics.txt"];
+    NSString *path = [[NSFileManager defaultManager] fileExistsAtPath:compact] ? compact : full;
     NSURL *url = [NSURL fileURLWithPath:path];
     UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
     vc.popoverPresentationController.sourceView = self.logButton;
