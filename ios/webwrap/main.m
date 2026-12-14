@@ -37,21 +37,20 @@ static CGFloat TTARightMargin(CGRect b) {
     NSString *relative = [url.path stringByRemovingPercentEncoding] ?: @"";
     while ([relative hasPrefix:@"/"]) relative = [relative substringFromIndex:1];
     if ([relative containsString:@".."]) {
-        NSHTTPURLResponse *bad = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:400 HTTPVersion:@"HTTP/1.1" headerFields:nil];
-        [task didReceiveResponse:bad]; [task didFinish];
+        NSError *bad = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNoPermissionsToReadFile userInfo:nil];
+        [task didFailWithError:bad];
         return;
     }
     NSString *file = [[self.root stringByAppendingPathComponent:relative] stringByStandardizingPath];
     if (![file hasPrefix:[self.root stringByAppendingString:@"/"]]) {
-        NSHTTPURLResponse *bad = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:403 HTTPVersion:@"HTTP/1.1" headerFields:nil];
-        [task didReceiveResponse:bad]; [task didFinish];
+        NSError *bad = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNoPermissionsToReadFile userInfo:nil];
+        [task didFailWithError:bad];
         return;
     }
     NSError *error = nil;
     NSData *data = [NSData dataWithContentsOfFile:file options:NSDataReadingMappedIfSafe error:&error];
     if (!data) {
-        NSHTTPURLResponse *missing = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:404 HTTPVersion:@"HTTP/1.1" headerFields:nil];
-        [task didReceiveResponse:missing]; [task didFinish];
+        [task didFailWithError:error ?: [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:nil]];
         return;
     }
     NSString *ext = file.pathExtension.lowercaseString;
@@ -60,8 +59,7 @@ static CGFloat TTARightMargin(CGRect b) {
         @"wasm":@"application/wasm", @"png":@"image/png", @"jpg":@"image/jpeg", @"jpeg":@"image/jpeg",
         @"svg":@"image/svg+xml", @"woff":@"font/woff", @"woff2":@"font/woff2", @"ico":@"image/x-icon"};
     NSString *mime = types[ext] ?: @"application/octet-stream";
-    NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:200 HTTPVersion:@"HTTP/1.1"
-        headerFields:@{@"Content-Type":mime, @"Cache-Control":@"no-cache"}];
+    NSURLResponse *response = [[NSURLResponse alloc] initWithURL:url MIMEType:mime expectedContentLength:(NSInteger)data.length textEncodingName:nil];
     [task didReceiveResponse:response];
     [task didReceiveData:data];
     [task didFinish];
