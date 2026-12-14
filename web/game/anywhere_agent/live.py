@@ -132,6 +132,55 @@ class World:
         except Exception:
             return False
 
+    def nearest_building_door(self, quest):
+        try:
+            place = self.place()
+            zone_id = _g(place, "zoneId")
+            if hasattr(quest, "isLocationMatch") and zone_id is not None and not quest.isLocationMatch(zone_id):
+                return None
+            wanted_track = quest.getBuildingTrack()
+            wanted_floors = quest.getNumFloors()
+            doors = self.objects("DistributedDoor")
+            here = self.pos()
+            choices = []
+            for building in self.objects("DistributedBuilding"):
+                if _g(building, "track") != wanted_track:
+                    continue
+                floors = _g(building, "numFloors", None)
+                if floors is not None and floors != wanted_floors:
+                    continue
+                block = _g(building, "block")
+                for door in doors:
+                    if _g(door, "block") != block:
+                        continue
+                    try:
+                        if not callable(_g(door, "getDoorNodePath")):
+                            continue
+                        p = door.getDoorNodePath().getPos(builtins.render)
+                        pos = (p[0], p[1], p[2])
+                        dist2 = sum((pos[i] - here[i]) ** 2 for i in range(3))
+                        choices.append((dist2, door))
+                    except Exception:
+                        continue
+            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+        except Exception:
+            return None
+
+    def door_pos(self, door):
+        p = door.getDoorNodePath().getPos(builtins.render)
+        return (p[0], p[1], p[2])
+
+    def enter_building(self, door):
+        try:
+            place = self.place()
+            if place is None or place.fsm.getCurrentState().getName() != "walk":
+                return False
+            door.doorTrigger()
+            return True
+        except Exception:
+            return False
+
+
     # ---- place / battle ----
     def place(self):
         pg = _g(builtins.base.cr, "playGame")
