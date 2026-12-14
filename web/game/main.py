@@ -54,6 +54,18 @@ sys.stderr = _Tee(sys.stderr)
 print("web: starting, cwd =", os.getcwd(), "python", sys.version.split()[0])
 sys.path.insert(0, os.getcwd())
 TTA = platform.window.tta
+# Import every bot module from the local Pygbag package up front. This both forces the
+# bundler to include the complete engine and exposes a runtime check for native-app builds.
+try:
+    import anywhere_agent.boot as _tta_bot_boot
+    from anywhere_agent.agent import Agent as _TTAAgent
+    from anywhere_agent.live import World as _TTAWorld
+    from anywhere_agent.hud import Hud as _TTAHud
+    TTA.botEngineBundled = True
+    print("web: local bot engine modules loaded")
+except BaseException:
+    TTA.botEngineBundled = False
+    print("web: local bot engine bundle check failed", traceback.format_exc())
 
 
 # ---- stand-ins for pieces the browser build does not have (the browser has no native libraries, so small Python versions are provided) ----
