@@ -262,6 +262,58 @@ class World:
         except Exception as exc:
             return "Fishing adapter error: %s" % exc
 
+    def npc_zone(self, npc_id):
+        try:
+            from toontown.toon import NPCToons
+            for zone_id, npc_ids in NPCToons.zone2NpcDict.items():
+                if npc_id in npc_ids:
+                    return zone_id
+        except Exception:
+            pass
+        return None
+
+    def navigation_goal(self, target_zone):
+        """Pick the next real link tunnel toward a quest zone; re-plan after every zone transition."""
+        try:
+            from toontown.hood import ZoneUtil
+            place = self.place()
+            current = ZoneUtil.getCanonicalZoneId(place.getZoneId())
+            target = ZoneUtil.getCanonicalZoneId(target_zone)
+            if current == target:
+                return None
+            current_hood = ZoneUtil.getCanonicalHoodId(current)
+            target_hood = ZoneUtil.getCanonicalHoodId(target)
+            if current_hood != target_hood:
+                next_zone = current_hood if current != current_hood else target_hood
+            elif current != current_hood and target != current_hood:
+                next_zone = current_hood
+            else:
+                next_zone = target
+            hood_mgr = builtins.base.cr.hoodMgr
+            next_hood = ZoneUtil.getCanonicalHoodId(next_zone)
+            hood_name = hood_mgr.getNameFromId(next_hood)
+            origin = builtins.render.find("**/toph_" + hood_name + "_" + str(next_zone))
+            if origin.isEmpty():
+                return None
+            event = "entertunnel_trigger_" + hood_name + "_" + str(next_zone)
+            return (origin, event, next_zone)
+        except Exception:
+            return None
+
+    def tunnel_pos(self, origin):
+        p = origin.getPos(builtins.render)
+        return (p[0], p[1], p[2])
+
+    def enter_tunnel(self, event):
+        try:
+            place = self.place()
+            if place is None or place.fsm.getCurrentState().getName() != "walk":
+                return False
+            builtins.messenger.send(event)
+            return True
+        except Exception:
+            return False
+
     def interact_npc(self, npc_id):
         """Enter the same NPC interaction path used by the game's collision trigger."""
         npc = self.npc(npc_id)
