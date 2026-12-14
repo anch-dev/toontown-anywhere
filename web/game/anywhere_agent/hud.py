@@ -1,5 +1,6 @@
 """Single in-game Bot Menu. Keep the play screen clear; all bot controls live in this panel."""
 import builtins
+import time
 
 
 class Hud:
@@ -22,6 +23,7 @@ class Hud:
         self._menu_labels = []
         self._menu_buttons = []
         self._line = None
+        self._last_refresh = 0.0
         self.text = OnscreenText(
             text="BOT: PAUSED", pos=(0.03, -0.07), scale=0.042,
             fg=(1, 1, 0.4, 1), shadow=(0, 0, 0, 1),
@@ -51,7 +53,7 @@ class Hud:
             self._build_menu()
         if self._panel.isHidden():
             self._panel.show()
-            self.refresh_menu()
+            self.refresh_menu(force=True)
         else:
             self._panel.hide()
 
@@ -107,9 +109,13 @@ class Hud:
         self._menu_labels.append(self._activity)
         self._panel.hide()
 
-    def refresh_menu(self):
+    def refresh_menu(self, force=False):
         if self._panel is None:
             return
+        now = time.monotonic()
+        if not force and now - self._last_refresh < 0.5:
+            return
+        self._last_refresh = now
         self._button_text(self.agent.auto_quests, self.agent.auto_battle, self.agent.auto_cog_grind)
         try:
             options = self.agent.quest_options()
