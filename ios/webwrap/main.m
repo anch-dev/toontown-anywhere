@@ -22,6 +22,55 @@ static CGFloat TTARightMargin(CGRect b) {
     return r;
 }
 
+@interface TTALocalSchemeHandler : NSObject <WKURLSchemeHandler>
+@property (nonatomic, copy) NSString *root;
+@end
+
+@implementation TTALocalSchemeHandler
+- (instancetype)init {
+    self = [super init];
+    if (self) _root = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"Client"];
+    return self;
+}
+- (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
+    NSURL *url = task.request.URL;
+    NSString *relative = [url.path stringByRemovingPercentEncoding] ?: @"";
+    while ([relative hasPrefix:@"/"]) relative = [relative substringFromIndex:1];
+    if ([relative containsString:@".."]) {
+        NSHTTPURLResponse *bad = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:400 HTTPVersion:@"HTTP/1.1" headerFields:nil];
+        [task didReceiveResponse:bad]; [task didFinish];
+        return;
+    }
+    NSString *file = [[self.root stringByAppendingPathComponent:relative] stringByStandardizingPath];
+    if (![file hasPrefix:[self.root stringByAppendingString:@"/"]]) {
+        NSHTTPURLResponse *bad = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:403 HTTPVersion:@"HTTP/1.1" headerFields:nil];
+        [task didReceiveResponse:bad]; [task didFinish];
+        return;
+    }
+    NSError *error = nil;
+    NSData *data = [NSData dataWithContentsOfFile:file options:NSDataReadingMappedIfSafe error:&error];
+    if (!data) {
+        NSHTTPURLResponse *missing = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:404 HTTPVersion:@"HTTP/1.1" headerFields:nil];
+        [task didReceiveResponse:missing]; [task didFinish];
+        return;
+    }
+    NSString *ext = file.pathExtension.lowercaseString;
+    NSDictionary *types = @{@"html":@"text/html; charset=utf-8", @"js":@"text/javascript; charset=utf-8",
+        @"mjs":@"text/javascript; charset=utf-8", @"css":@"text/css; charset=utf-8", @"json":@"application/json",
+        @"wasm":@"application/wasm", @"png":@"image/png", @"jpg":@"image/jpeg", @"jpeg":@"image/jpeg",
+        @"svg":@"image/svg+xml", @"woff":@"font/woff", @"woff2":@"font/woff2", @"ico":@"image/x-icon"};
+    NSString *mime = types[ext] ?: @"application/octet-stream";
+    NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:200 HTTPVersion:@"HTTP/1.1"
+        headerFields:@{@"Content-Type":mime, @"Cache-Control":@"no-cache"}];
+    [task didReceiveResponse:response];
+    [task didReceiveData:data];
+    [task didFinish];
+}
+- (void)webView:(WKWebView *)webView stopURLSchemeTask:(id<WKURLSchemeTask>)task {
+    // Each bundled file is read and returned as one bounded response; there is no background stream to cancel.
+}
+@end
+
 @interface WebVC : UIViewController <WKNavigationDelegate, WKUIDelegate>
 @property (strong, nonatomic) WKWebView *web;
 @property (strong, nonatomic) UILabel *note;
@@ -36,7 +85,8 @@ static CGFloat TTARightMargin(CGRect b) {
     cfg.allowsInlineMediaPlayback = YES;
     cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     cfg.applicationNameForUserAgent = @"TTAWebWrap/1";
-    cfg.websiteDataStore = [WKWebsiteDataStore defaultDataStore];       // persistent: the page's file cache survives restarts
+    cfg.websiteDataStore = [WKWebsiteDataStore defaultDataStore];       // persistent storage for settings and cached game assets
+    [cfg setURLSchemeHandler:[[TTALocalSchemeHandler alloc] init] forURLScheme:@"tta-local"];
     self.web = [[WKWebView alloc] initWithFrame:self.view.bounds configuration:cfg];
     self.web.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.web.navigationDelegate = self;
@@ -65,20 +115,8 @@ static CGFloat TTARightMargin(CGRect b) {
 }
 
 - (void)load {
-    NSURL *index = [[NSBundle mainBundle] URLForResource:@"index" withExtension:@"html" subdirectory:@"Client"];
-    if (!index) {
-        [self showNote:@"Bundled game client is missing"];
-        NSLog(@"TTA: Client/index.html was not found in the app bundle");
-        return;
-    }
-    NSURLComponents *parts = [NSURLComponents componentsWithURL:index resolvingAgainstBaseURL:NO];
-    parts.queryItems = @[
-        [NSURLQueryItem queryItemWithName:@"install" value:@"0"],
-        [NSURLQueryItem queryItemWithName:@"bot" value:@"1"]
-    ];
-    NSURL *page = parts.URL ?: index;
-    NSURL *readRoot = [index URLByDeletingLastPathComponent];
-    [self.web loadFileURL:page allowingReadAccessToURL:readRoot];
+    NSURL *page = [NSURL URLWithString:@"tta-local://app/index.html?install=0&bot=1"];
+    [self.web loadRequest:[NSURLRequest requestWithURL:page cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:60]];
 }
 
 - (void)showNote:(NSString *)t {
@@ -103,7 +141,7 @@ static CGFloat TTARightMargin(CGRect b) {
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))handler {
     NSURL *u = action.request.URL;
-    BOOL ours = [u.host hasSuffix:@"puffsco.com"] || [u.scheme isEqualToString:@"about"] || [u.scheme isEqualToString:@"blob"] || [u.scheme isEqualToString:@"data"];
+    BOOL ours = [u.host hasSuffix:@"puffsco.com"] || [u.scheme isEqualToString:@"tta-local"] || [u.scheme isEqualToString:@"about"] || [u.scheme isEqualToString:@"blob"] || [u.scheme isEqualToString:@"data"];
     if (action.navigationType == WKNavigationTypeLinkActivated && !ours) {          // a link to another site opens in Safari
         [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
         handler(WKNavigationActionPolicyCancel);
