@@ -23,8 +23,10 @@ static CGFloat TTARightMargin(CGRect b) {
 }
 
 static void TTALog(NSString *message) {
-    NSString *line = [NSString stringWithFormat:@"%@ %@
-", [[NSDate date] description], message ?: @""];
+    NSString *safe = message ?: @"";
+    NSArray *patterns = @[@"(?i)(password|passwd|token|authorization|cookie|sessionid)(\\s*[:=]\\s*)[^&\\s,;]+", @"(?i)(://[^:/@\\s]+:)[^@/\\s]+(@)"];
+    for (NSString *pattern in patterns) { NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil]; safe = [re stringByReplacingMatchesInString:safe options:0 range:NSMakeRange(0, safe.length) withTemplate:@"$1[REDACTED]$2"]; }
+    NSString *line = [NSString stringWithFormat:@"%@ %@\\n", [[NSDate date] description], safe];
     NSLog(@"%@", message);
     NSURL *docs = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
     NSURL *url = [docs URLByAppendingPathComponent:@"Toontown-Diagnostics.txt"];
