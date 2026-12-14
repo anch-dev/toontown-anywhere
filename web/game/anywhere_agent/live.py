@@ -115,6 +115,144 @@ class World:
         except Exception:
             return None
 
+    def nearest_recovery_cog(self, quest):
+        try:
+            from toontown.quest import Quests
+            from toontown.suit import SuitDNA
+            place = self.place()
+            zone_id = _g(place, "zoneId")
+            if hasattr(quest, "isLocationMatch") and zone_id is not None and not quest.isLocationMatch(zone_id):
+                return None
+            holder = quest.getHolder()
+            holder_type = quest.getHolderType()
+            here = self.pos()
+            choices = []
+            for suit in self.objects("DistributedSuit"):
+                dna = _g(suit, "dna")
+                name = _g(dna, "name")
+                if not name:
+                    continue
+                if holder is not Quests.Any and holder != Quests.Any:
+                    if holder_type == "type" and name != holder:
+                        continue
+                    if holder_type == "track" and SuitDNA.getSuitDept(name) != holder:
+                        continue
+                    if holder_type == "level":
+                        fn = _g(suit, "getActualLevel")
+                        level = fn() if callable(fn) else _g(suit, "level", 0)
+                        if level != holder:
+                            continue
+                if _g(suit, "currHP", 1) <= 0:
+                    continue
+                pos = self.obj_pos(suit)
+                dist2 = sum((pos[i] - here[i]) ** 2 for i in range(3))
+                choices.append((dist2, suit))
+            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+        except Exception:
+            return None
+
+    def nearest_fishing_spot(self, quest):
+        try:
+            place = self.place()
+            zone_id = _g(place, "zoneId")
+            if hasattr(quest, "isLocationMatch") and zone_id is not None and not quest.isLocationMatch(zone_id):
+                return None
+            here = self.pos()
+            choices = []
+            for spot in self.objects("DistributedFishingSpot"):
+                node = _g(spot, "nodePath")
+                if node is None or node.isEmpty():
+                    continue
+                p = node.getPos(builtins.render)
+                pos = (p[0], p[1], p[2])
+                dist2 = sum((pos[i] - here[i]) ** 2 for i in range(3))
+                choices.append((dist2, spot))
+            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+        except Exception:
+            return None
+
+    def fishing_spot_pos(self, spot):
+        p = spot.nodePath.getPos(builtins.render)
+        return (p[0], p[1], p[2])
+
+    def enter_fishing(self, spot):
+        try:
+            place = self.place()
+            if place is None or place.fsm.getCurrentState().getName() not in ("walk", "swim"):
+                return False
+            spot.d_requestEnter()
+            return True
+        except Exception:
+            return False
+
+    def active_fishing_spot(self):
+        for spot in self.objects("DistributedFishingSpot"):
+            if _g(spot, "localToonFishing", 0) and _g(spot, "av") is self.av:
+                return spot
+        return None
+
+    def fish_task_tick(self, entry, quest):
+        """Cast toward the live fish targets using the game's own fishing FSM and server messages."""
+        spot = self.active_fishing_spot()
+        progress = entry.progress & 65535
+        if progress >= quest.getNumItems():
+            if spot is not None:
+                try:
+                    spot.d_requestExit()
+                except Exception:
+                    pass
+            return "Fishing objective complete; returning to task NPC."
+        if spot is None:
+            return "Walking to a fishing spot."
+        try:
+            state = spot.fsm.getCurrentState().getName()
+            if state == "waiting":
+                spot.fsm.request("localAdjusting")
+                state = "localAdjusting"
+            if state == "reward":
+                track = _g(spot, "track")
+                if track is not None and track.isPlaying():
+                    return "Reeling in the catch."
+                spot.fsm.request("localAdjusting")
+                state = "localAdjusting"
+            if state == "localAdjusting":
+                targets = list(_g(_g(spot, "pond"), "targets", {}).values())
+                if not targets:
+                    return "Waiting for fish to appear."
+                origin = spot.angleNP.getPos(builtins.render)
+                candidates = []
+                for target in targets:
+                    p = target.getPos(builtins.render)
+                    dx, dy = p[0] - origin[0], p[1] - origin[1]
+                    distance = (dx * dx + dy * dy) ** 0.5
+                    candidates.append((distance, dx, dy))
+                distance, dx, dy = min(candidates, key=lambda item: item[0])
+                best = None
+                for step in range(15, 101):
+                    power = step / 100.0
+                    angle = power * spot.angleMax * 0.017453292519943295
+                    velocity = power * spot.vZeroMax
+                    water = _g(spot, "waterLevel", 0.0)
+                    discriminant = (velocity * __import__("math").sin(angle)) ** 2 + 64.4 * max(0.1, 8.5 - water)
+                    flight = (velocity * __import__("math").sin(angle) + discriminant ** 0.5) / 32.2
+                    reach = velocity * __import__("math").cos(angle) * flight
+                    error = abs(reach - distance)
+                    if best is None or error < best[0]:
+                        best = (error, power)
+                if best is None:
+                    return "Could not calculate a fishing cast."
+                import math
+                heading = math.degrees(math.atan2(dx, dy))
+                spot.angleNP.setH(builtins.render, heading)
+                spot.power = best[1]
+                spot.fsm.request("localCasting")
+                return "Casting toward a fish target."
+            if state in ("fishing", "waitForAI", "localCasting"):
+                return "Waiting for a fish bite or catch."
+            return "Fishing state: " + state
+        except Exception as exc:
+            return "Fishing adapter error: %s" % exc
+
     def interact_npc(self, npc_id):
         """Enter the same NPC interaction path used by the game's collision trigger."""
         npc = self.npc(npc_id)
