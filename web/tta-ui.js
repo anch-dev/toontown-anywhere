@@ -13,8 +13,8 @@
       const raw = typeof input === 'string' ? input : (input && input.url) || '';
       if (typeof raw === 'string' && raw.indexOf((location.protocol + '//' + location.host) + '/__resource/') === 0) {
         let remote = LS.getItem('tta_srv_mode') === 'custom' ? (LS.getItem('tta_srv_res') || '') : String(window.TTA_RESOURCE_SERVER || '');
-        remote = remote.trim().replace(/\\/+$/, '');
-        if (remote && !/^https?:\\/\\//i.test(remote)) remote = 'https://' + remote;
+        remote = remote.trim().replace(/\/+$/, '');
+        if (remote && !/^https?:\/\//i.test(remote)) remote = 'https://' + remote;
         const headers = new Headers((init && init.headers) || (input instanceof Request ? input.headers : undefined));
         headers.set('X-TTA-Resource-Base', remote);
         init = Object.assign({}, init || {}, { headers });
