@@ -29,6 +29,7 @@ jobs:
           path: web/game/build/web/
           include-hidden-files: true
           if-no-files-found: error
+          retention-days: 1
 
   windows:
     needs: client
@@ -61,3 +62,4 @@ jobs:
           name: TTAnywhere-Windows-bundled-client
           path: desktop/out/TTAnywhere-win32-x64/
           if-no-files-found: error
+          retention-days: 1
