@@ -61,7 +61,7 @@ jobs:
           python web/patch_web.py auto "$RESOURCE_SERVER"
       - name: Build the iOS app
         env:
-          RESOURCE_SERVER: ${{ inputs.resource_server }}
+          RESOURCE_SERVER: ${{ inputs.resource_server || vars.GAME_SERVER_URL || 'https://toontown.puffsco.com' }}
           APP_VERSION: ${{ inputs.version }}
           APP_BUILD: ${{ inputs.build }}
         run: |
