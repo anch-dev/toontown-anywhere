@@ -1,8 +1,6 @@
 'use strict';
-// Toontown: Anywhere for Windows and Linux: nothing but the website's own WASM build in a full-screen-capable window. It opens the same page the
-// phone apps and the Home Screen app open, and the page downloads and caches the game files itself. Nothing about the game lives here, so a fix to
-// the website is a fix to this app. The only things this program does on its own are the window, opening links in the browser, and keeping
-// itself up to date (updater.js).
+// Toontown: Anywhere desktop client. The Pygbag/WASM game runtime and bot engine are packaged in ./client.
+// The selected server supplies normal game assets and the live game connection, never the bot implementation.
 const { app, BrowserWindow, Menu, screen, session, shell, powerSaveBlocker } = require('electron');
 const fs = require('fs');
 const path = require('path');
@@ -16,7 +14,7 @@ function argValue(name) {
   return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : null;
 }
 const SERVER = (argValue('--server') || process.env.TTA_SERVER || DEFAULT_SERVER).replace(/\/+$/, '');
-const PAGE_URL = SERVER + '/play/?install=0';        // install=0: no "Add to Home Screen" card, this already is an app
+const CLIENT_PAGE = path.join(__dirname, 'client', 'index.html');
 let SERVER_HOST = 'toontown.puffsco.com';
 try { SERVER_HOST = new URL(SERVER).hostname; } catch (e) { /* keep the default */ }
 
@@ -39,7 +37,7 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 function isOurs(u) {
   try {
     const p = new URL(u);
-    if (p.protocol === 'about:' || p.protocol === 'blob:' || p.protocol === 'data:') return true;
+    if (p.protocol === 'about:' || p.protocol === 'blob:' || p.protocol === 'data:' || p.protocol === 'file:') return true;
     if (p.protocol !== 'https:' && p.protocol !== 'http:') return false;
     return p.hostname === SERVER_HOST || p.hostname.endsWith('.puffsco.com') || p.hostname === 'puffsco.com';
   } catch (e) { return false; }
@@ -120,14 +118,17 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => { openOutside(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!isOurs(url)) { e.preventDefault(); openOutside(url); } });
 
-  // no connection: show a plain note and try again
+  // The game shell and bot engine are local. Only the selected server's game services require a connection.
+  const loadClient = () => win.loadFile(CLIENT_PAGE, { query: { install: '0', bot: '1', resource: SERVER } });
+
+  // no connection: reload the bundled client (the game UI will report service connection problems)
   let retry = null;
   win.webContents.on('did-fail-load', (e, code, desc, url, isMainFrame) => {
     if (!isMainFrame || code === -3) return;                          // -3: the load was replaced by another one
     if (url && url.startsWith('data:')) return;
     win.loadURL(OFFLINE_PAGE).catch(() => {});
     clearTimeout(retry);
-    retry = setTimeout(() => win.loadURL(PAGE_URL).catch(() => {}), 4000);
+    retry = setTimeout(() => loadClient().catch(() => {}), 4000);
   });
 
   // the system ended the page's process (nearly always memory or a graphics reset): start the game page again instead of leaving a blank window
@@ -136,11 +137,11 @@ function createWindow() {
     console.log('TTAnywhere: page process ended: ' + details.reason);
     const now = Date.now();
     crashes = crashes.filter((t) => now - t < 60000).concat(now);
-    setTimeout(() => { try { win.loadURL(PAGE_URL).catch(() => {}); } catch (err) { /* window closed */ } }, crashes.length > 4 ? 15000 : 1000);
+    setTimeout(() => { try { loadClient().catch(() => {}); } catch (err) { /* window closed */ } }, crashes.length > 4 ? 15000 : 1000);
   });
 
   if (SELFTEST) runSelfTest(win);
-  win.loadURL(PAGE_URL).catch(() => {});
+  loadClient().catch(() => {});
   return win;
 }
 
@@ -153,10 +154,10 @@ function runSelfTest(win) {
     try { if (out) fs.writeFileSync(out, line + '\n'); } catch (e) { /* ignore */ }
     app.exit(ok ? 0 : 1);
   };
-  const timer = setTimeout(() => finish(false, 'timed out waiting for ' + PAGE_URL), 90000);
+  const timer = setTimeout(() => finish(false, 'timed out waiting for bundled client ' + CLIENT_PAGE), 90000);
   win.webContents.on('did-finish-load', async () => {
     const url = win.webContents.getURL();
-    if (!url.startsWith(SERVER)) return;
+    if (!url.startsWith('file:') || !url.includes('/client/index.html')) return;
     try {
       await new Promise((r) => setTimeout(r, 4000));
       const info = await win.webContents.executeJavaScript(
