@@ -4,7 +4,7 @@ import builtins
 
 class Hud:
     def __init__(self, agent):
-        from direct.gui.DirectGui import DirectButton, DirectFrame, DirectLabel
+        from direct.gui.DirectGui import DirectButton, DirectFrame, DirectLabel, DirectOptionMenu
         from direct.gui.OnscreenText import OnscreenText
         from panda3d.core import LineSegs, TextNode, VBase4
 
@@ -14,6 +14,7 @@ class Hud:
         self._Button = DirectButton
         self._Frame = DirectFrame
         self._Label = DirectLabel
+        self._OptionMenu = DirectOptionMenu
         self._V4 = VBase4
         self._TextNode = TextNode
         self._OnscreenText = OnscreenText
@@ -76,15 +77,21 @@ class Hud:
         self._label("TASK MODES", (-0.82, 0, 0.22), 0.043, (0.55, 0.78, 1, 1))
         self._button("AUTO TASKS: OFF", (-0.43, 0, 0.08), self.agent.toggle_auto_quests, 0.72)
         self._button("AUTO BATTLES: ON", (0.43, 0, 0.08), self.agent.toggle_auto_battle, 0.72)
-        self._label("TASK QUEUE", (-0.82, 0, -0.12), 0.043, (0.55, 0.78, 1, 1))
+        self._label("SELECT TASK", (-0.82, 0, -0.12), 0.043, (0.55, 0.78, 1, 1))
+        self._task_items = self.agent.quest_options()
+        self._task_menu = self._OptionMenu(
+            parent=self._panel, items=self._task_items, initialitem=0,
+            command=self.agent.select_task_label, scale=0.043,
+            pos=(-0.77, 0, -0.24), highlightColor=(0.35, 0.48, 0.66, 1))
+        self._label("TASK QUEUE", (-0.82, 0, -0.36), 0.043, (0.55, 0.78, 1, 1))
         self._queue = self._OnscreenText(
-            text="Loading tasks...", pos=(-0.80, -0.27), scale=0.034,
+            text="Loading tasks...", pos=(-0.80, -0.48), scale=0.031,
             fg=(0.92, 0.94, 1, 1), shadow=(0, 0, 0, 0.8),
             align=TextNode.ALeft, mayChange=True, parent=self._panel)
         self._menu_labels.append(self._queue)
-        self._label("ACTIVITY", (-0.82, 0, -0.57), 0.043, (0.55, 0.78, 1, 1))
+        self._label("ACTIVITY", (-0.82, 0, -0.65), 0.043, (0.55, 0.78, 1, 1))
         self._activity = self._OnscreenText(
-            text="", pos=(-0.80, -0.68), scale=0.031,
+            text="", pos=(-0.80, -0.75), scale=0.027,
             fg=(0.75, 0.9, 0.78, 1), shadow=(0, 0, 0, 0.8),
             align=TextNode.ALeft, mayChange=True, parent=self._panel)
         self._menu_labels.append(self._activity)
@@ -94,6 +101,13 @@ class Hud:
         if self._panel is None:
             return
         self._button_text(self.agent.auto_quests, self.agent.auto_battle)
+        try:
+            options = self.agent.quest_options()
+            if options != self._task_items:
+                self._task_items = options
+                self._task_menu.setItems(options)
+        except Exception:
+            pass
         try:
             self._queue.setText(self.agent.quest_summary())
         except Exception:
