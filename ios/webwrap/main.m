@@ -35,6 +35,7 @@ static CGFloat TTARightMargin(CGRect b) {
 - (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
     NSURL *url = task.request.URL;
     NSString *relative = [url.path stringByRemovingPercentEncoding] ?: @"";
+    NSLog(@"TTA local request: %@ host=%@ path=%@", url.absoluteString, url.host, relative);
     while ([relative hasPrefix:@"/"]) relative = [relative substringFromIndex:1];
     if ([relative containsString:@".."]) {
         NSError *bad = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNoPermissionsToReadFile userInfo:nil];
@@ -50,9 +51,12 @@ static CGFloat TTARightMargin(CGRect b) {
     NSError *error = nil;
     NSData *data = [NSData dataWithContentsOfFile:file options:NSDataReadingMappedIfSafe error:&error];
     if (!data) {
-        [task didFailWithError:error ?: [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:nil]];
+        NSError *failure = error ?: [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:nil];
+        NSLog(@"TTA local file failed: %@ error=%@ (%ld)", file, failure.localizedDescription, (long)failure.code);
+        [task didFailWithError:failure];
         return;
     }
+    NSLog(@"TTA local file loaded: %@ bytes=%lu", relative, (unsigned long)data.length);
     NSString *ext = file.pathExtension.lowercaseString;
     NSDictionary *types = @{@"html":@"text/html; charset=utf-8", @"js":@"text/javascript; charset=utf-8",
         @"mjs":@"text/javascript; charset=utf-8", @"css":@"text/css; charset=utf-8", @"json":@"application/json",
@@ -132,8 +136,17 @@ static CGFloat TTARightMargin(CGRect b) {
     [self load];
 }
 
+- (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
+    NSLog(@"TTA navigation started: %@", webView.URL.absoluteString ?: @"(no URL)");
+}
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    NSLog(@"TTA navigation finished: %@", webView.URL.absoluteString ?: @"(no URL)");
+    [self showNote:@"Client page loaded"];
+}
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    [self showNote:@"No connection, retrying..."];
+    NSLog(@"TTA provisional navigation failed: domain=%@ code=%ld description=%@ userInfo=%@", error.domain, (long)error.code, error.localizedDescription, error.userInfo);
+    NSString *detail = [NSString stringWithFormat:@"Load error %ld: %@", (long)error.code, error.localizedDescription ?: error.domain];
+    [self showNote:detail];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self load]; });
 }
 
