@@ -135,7 +135,16 @@
     try { navigator.sendBeacon('/__log', m); } catch (e) {}
   }
   function plog(m) {
-    if (LOGGING) { try { navigator.sendBeacon('/__log', m); } catch (e) {} return; }
+    if (LOGGING) {
+      // On iOS, sendBeacon('/__log') is not a real route in the local scheme handler.
+      // Use the native WKScriptMessageHandler so startup/unzip diagnostics actually reach the shareable log.
+      try {
+        const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ttaLog;
+        if (bridge) bridge.postMessage(String(m).slice(0, 1200));
+        else navigator.sendBeacon('/__log', m);
+      } catch (e) {}
+      return;
+    }
     if (m.indexOf('JS| env') !== 0) { quietLog(m); return; }
     // the real site: only the screen-fact lines, a few per visit, as a plain request the web server's log records
     if (m.indexOf('JS| env') !== 0 || dn >= 40) return;
