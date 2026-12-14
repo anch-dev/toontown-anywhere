@@ -81,12 +81,13 @@ static void TTALog(NSString *message) {
     }
     TTALog([NSString stringWithFormat:@"LOCAL_FILE_OK path=%@ bytes=%lu", relative, (unsigned long)data.length]);
     NSString *ext = file.pathExtension.lowercaseString;
-    NSDictionary *types = @{@"html":@"text/html; charset=utf-8", @"js":@"text/javascript; charset=utf-8",
-        @"mjs":@"text/javascript; charset=utf-8", @"css":@"text/css; charset=utf-8", @"json":@"application/json",
+    NSDictionary *types = @{@"html":@"text/html", @"js":@"text/javascript",
+        @"mjs":@"text/javascript", @"css":@"text/css", @"json":@"application/json",
         @"wasm":@"application/wasm", @"png":@"image/png", @"jpg":@"image/jpeg", @"jpeg":@"image/jpeg",
         @"svg":@"image/svg+xml", @"woff":@"font/woff", @"woff2":@"font/woff2", @"ico":@"image/x-icon"};
     NSString *mime = types[ext] ?: @"application/octet-stream";
-    NSURLResponse *response = [[NSURLResponse alloc] initWithURL:url MIMEType:mime expectedContentLength:(NSInteger)data.length textEncodingName:nil];
+    NSString *encoding = ([@[@"html", @"js", @"mjs", @"css", @"json", @"svg"] containsObject:ext]) ? @"utf-8" : nil;
+    NSURLResponse *response = [[NSURLResponse alloc] initWithURL:url MIMEType:mime expectedContentLength:(NSInteger)data.length textEncodingName:encoding];
     [task didReceiveResponse:response];
     [task didReceiveData:data];
     [task didFinish];
