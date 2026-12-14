@@ -15,7 +15,7 @@ if ws == "auto":
         _u = urlsplit(resource_server)
         ws = ("wss" if _u.scheme == "https" else "ws") + "://" + _u.netloc + "/ws"
     else:
-    ws = ""        # hosted build: the page works out the address itself (wss://<this site>/ws)
+        ws = ""        # hosted build: the page works out the address itself (wss://<this site>/ws)
 web = os.path.join(HERE, app, "build", "web")
 index = os.path.join(web, "index.html")
 s = open(index, encoding="utf-8").read()
