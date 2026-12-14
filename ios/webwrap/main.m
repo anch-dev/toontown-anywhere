@@ -42,7 +42,13 @@ static void TTALog(NSString *message) {
 @implementation TTALocalSchemeHandler
 - (instancetype)init {
     self = [super init];
-    if (self) _root = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"Client"];
+    if (self) {
+        NSString *bundleRoot = [[NSBundle mainBundle] resourcePath];
+        _root = [[[bundleRoot stringByAppendingPathComponent:@"Client"] stringByStandardizingPath] stringByResolvingSymlinksInPath];
+        BOOL isDir = NO;
+        BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:_root isDirectory:&isDir];
+        TTALog([NSString stringWithFormat:@"LOCAL_ROOT path=%@ exists=%@ isDirectory=%@", _root, exists ? @"yes" : @"no", isDir ? @"yes" : @"no"]);
+    }
     return self;
 }
 - (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
@@ -55,12 +61,16 @@ static void TTALog(NSString *message) {
         [task didFailWithError:bad];
         return;
     }
-    NSString *file = [[self.root stringByAppendingPathComponent:relative] stringByStandardizingPath];
-    if (![file hasPrefix:[self.root stringByAppendingString:@"/"]]) {
-        NSError *bad = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNoPermissionsToReadFile userInfo:nil];
+    NSString *root = [[self.root stringByStandardizingPath] stringByResolvingSymlinksInPath];
+    NSString *file = [[[root stringByAppendingPathComponent:relative] stringByStandardizingPath] stringByResolvingSymlinksInPath];
+    NSString *rootPrefix = [root hasSuffix:@"/"] ? root : [root stringByAppendingString:@"/"];
+    if (![file hasPrefix:rootPrefix]) {
+        TTALog([NSString stringWithFormat:@"LOCAL_PATH_REJECT relative=%@ root=%@ resolved=%@ prefix=%@", relative, root, file, rootPrefix]);
+        NSError *bad = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNoPermissionsToReadFile userInfo:@{NSLocalizedDescriptionKey:@"Bundled client path escaped its resource directory"}];
         [task didFailWithError:bad];
         return;
     }
+    TTALog([NSString stringWithFormat:@"LOCAL_RESOLVED path=%@ exists=%@", file, [[NSFileManager defaultManager] fileExistsAtPath:file] ? @"yes" : @"no"]);
     NSError *error = nil;
     NSData *data = [NSData dataWithContentsOfFile:file options:NSDataReadingMappedIfSafe error:&error];
     if (!data) {
