@@ -28,6 +28,7 @@ class Agent:
         self._recoveries = 0
         self._battle_seen = None
         self._status = ""
+        self._manual_guard_after = 0.0
 
     # ---- control surface ----
     def say(self, msg):
@@ -44,6 +45,7 @@ class Agent:
 
     def resume(self):
         self.paused = False
+        self._manual_guard_after = self.clock() + 0.35
         self._recoveries = 0
         self.stuck.reset()
         self.say("AUTO on")
@@ -122,7 +124,7 @@ class Agent:
         w = self.world
         if not w.ready():
             return
-        if not self.paused and self.guard.human_active(self.held):
+        if not self.paused and self.clock() >= self._manual_guard_after and self.guard.human_active(self.held):
             self.pause("human input (F8 to resume)")
         if self.paused:
             self._release()
