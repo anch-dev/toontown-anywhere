@@ -177,33 +177,42 @@ class World:
 
     def enter_fishing(self, spot):
         try:
+            if getattr(self, "_fish_enter_pending", False):
+                return True
             place = self.place()
             if place is None or place.fsm.getCurrentState().getName() not in ("walk", "swim"):
                 return False
+            self._fish_enter_pending = True
             spot.d_requestEnter()
             return True
         except Exception:
+            self._fish_enter_pending = False
             return False
 
     def active_fishing_spot(self):
         for spot in self.objects("DistributedFishingSpot"):
             if _g(spot, "localToonFishing", 0) and _g(spot, "av") is self.av:
+                self._fish_enter_pending = False
                 return spot
         return None
+
+    def fishing_entry_pending(self):
+        return bool(getattr(self, "_fish_enter_pending", False))
 
     def fish_task_tick(self, entry, quest):
         """Cast toward the live fish targets using the game's own fishing FSM and server messages."""
         spot = self.active_fishing_spot()
         progress = entry.progress & 65535
         if progress >= quest.getNumItems():
-            if spot is not None:
+            if spot is not None and not getattr(self, "_fish_exit_requested", False):
                 try:
                     spot.d_requestExit()
+                    self._fish_exit_requested = True
                 except Exception:
                     pass
             return "Fishing objective complete; returning to task NPC."
         if spot is None:
-            return "Walking to a fishing spot."
+            return "Waiting for fishing spot entry." if self.fishing_entry_pending() else "Walking to a fishing spot."
         try:
             state = spot.fsm.getCurrentState().getName()
             if state == "waiting":
