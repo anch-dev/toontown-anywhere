@@ -138,7 +138,11 @@ class Agent:
                     self.say("%s -> NPC %s" % (kind, entry.to_npc))
                     return ("npc", entry.to_npc)
             elif kind in ("BuildingQuest", "BuildingNewbieQuest"):
-                self._status = "task needs building automation"
+                door = self.world.nearest_building_door(quest)
+                if door is not None:
+                    self.say("building task -> matching building")
+                    return ("building", door)
+                self._status = "waiting for matching building in this street"
             else:
                 try:
                     from toontown.quest import Quests
@@ -169,6 +173,11 @@ class Agent:
                 return self.world.obj_pos(g[1])
             except Exception:
                 return None
+        if g[0] == "building":
+            try:
+                return self.world.door_pos(g[1])
+            except Exception:
+                return None
         npc = self.world.npc(g[1])
         return self.world.obj_pos(npc) if npc is not None else None
 
@@ -186,6 +195,13 @@ class Agent:
                 else:
                     self.say("NPC %s is not ready to interact" % arrived_goal[1])
                     self._status = "waiting for NPC"
+            elif arrived_goal and arrived_goal[0] == "building":
+                if self.world.enter_building(arrived_goal[1]):
+                    self.say("entering matching building")
+                    self._status = "entering building"
+                else:
+                    self.say("building door is not ready")
+                    self._status = "waiting for building door"
             else:
                 self.say("arrived (%s)" % (arrived_goal,))
                 self._status = "arrived"
