@@ -79,7 +79,8 @@
     get res() { return LS.getItem('tta_srv_res') || ''; },
     get game() { return LS.getItem('tta_srv_game') || ''; },
     get isDefault() { return this.mode !== 'custom'; },
-    get base() { const remote = this.isDefault ? String(window.TTA_RESOURCE_SERVER || '') : this.res.replace(/\/+$/, ''); return NATIVE_RESOURCE_PROXY ? ((location.protocol + '//' + location.host) + '/__resource') : remote; },
+    get remoteBase() { return this.isDefault ? String(window.TTA_RESOURCE_SERVER || '') : this.res.replace(/\/+$/, ''); },
+    get base() { return NATIVE_RESOURCE_PROXY ? ((location.protocol + '//' + location.host) + '/__resource') : this.remoteBase; },
     get ws() {
       if (this.isDefault) return T.wsUrl;
       const g = this.game;
@@ -266,7 +267,7 @@
       // explicitly grants CORS to that custom origin. Images do not need that permission when
       // displayed as image elements, so load the optional artwork directly in the native client.
       if (location.protocol === 'tta-local:') {
-        if (!prefs.base) return; // keep the built-in gradient/title if no resource server was configured
+        if (!prefs.remoteBase) return; // keep the built-in gradient/title if no resource server was configured
         bgImg.onload = () => {
           bgImg.style.display = '';
           bg.querySelectorAll('.dot').forEach((d) => { d.style.display = 'none'; });
@@ -280,8 +281,8 @@
           relayout();
         };
         logo.onerror = () => { logo.style.display = 'none'; title.style.display = ''; };
-        bgImg.src = prefs.base + '/_ui/sky.jpg';
-        logo.src = prefs.base + '/_ui/logo.png';
+        bgImg.src = prefs.remoteBase + '/_ui/sky.jpg';
+        logo.src = prefs.remoteBase + '/_ui/logo.png';
         return;
       }
       if (typeof caches === 'undefined') {                       // not a secure page: just fetch the two pictures
