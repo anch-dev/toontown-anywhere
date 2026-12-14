@@ -929,7 +929,7 @@
     if (prefs.isDefault && T.wsUrl.indexOf('//' + location.host + '/') >= 0 && await directProbe) T.wsUrl = DIRECT_WS;      // (a ?ws= choice, or a custom server, is left as it is)
     try {            // the server's game settings (gameconfig.json); no file, or no answer in 3 seconds, means the game's own defaults
       const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 3000);
-      const r = await fetch('/gameconfig.json?t=' + Date.now(), { cache: 'no-store', signal: ctl.signal });
+      const r = await fetch(prefs.base + '/gameconfig.json?t=' + Date.now(), { cache: 'no-store', signal: ctl.signal });
       clearTimeout(timer);
       if (r.ok) T.gameConfig = await r.text();
     } catch (e) { }
