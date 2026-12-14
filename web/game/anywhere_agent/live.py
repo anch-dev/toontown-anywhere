@@ -280,14 +280,45 @@ class World:
             pass
         return None
 
-    def navigation_goal(self, target_zone):
-        """Pick the next real link tunnel toward a quest zone; re-plan after every zone transition."""
+    def current_canonical_zone(self):
         try:
-            if not isinstance(target_zone, int) or target_zone <= 0:
-                return None
             from toontown.hood import ZoneUtil
-            place = self.place()
-            current = ZoneUtil.getCanonicalZoneId(place.getZoneId())
+            return ZoneUtil.getCanonicalZoneId(self.place().getZoneId())
+        except Exception:
+            return None
+
+    def navigation_goal(self, target_zone, avoid_zones=None):
+        """Pick the next link tunnel toward a quest zone, or roam to an unvisited zone for Anywhere tasks."""
+        try:
+            from toontown.hood import ZoneUtil
+            current = ZoneUtil.getCanonicalZoneId(self.place().getZoneId())
+            hood_mgr = builtins.base.cr.hoodMgr
+            if not isinstance(target_zone, int) or target_zone <= 0:
+                avoid = set(avoid_zones or ())
+                choices = []
+                matches = builtins.render.findAllMatches("**/toph_*")
+                for i in range(matches.getNumPaths()):
+                    origin = matches.getPath(i)
+                    parts = origin.getName().split("_")
+                    if len(parts) < 3:
+                        continue
+                    hood_name, zone_text = parts[1], parts[2]
+                    try:
+                        zone_id = ZoneUtil.getCanonicalZoneId(int(zone_text))
+                    except Exception:
+                        continue
+                    if zone_id == current or zone_id in avoid:
+                        continue
+                    p = origin.getPos(builtins.render)
+                    here = self.pos()
+                    dist2 = (p[0] - here[0]) ** 2 + (p[1] - here[1]) ** 2 + (p[2] - here[2]) ** 2
+                    event = "entertunnel_trigger_" + hood_name + "_" + zone_text
+                    choices.append((dist2, origin, event, zone_id))
+                if not choices:
+                    return None
+                _, origin, event, zone_id = min(choices, key=lambda item: item[0])
+                return (origin, event, zone_id)
+
             target = ZoneUtil.getCanonicalZoneId(target_zone)
             if current == target:
                 return None
@@ -299,7 +330,6 @@ class World:
                 next_zone = current_hood
             else:
                 next_zone = target
-            hood_mgr = builtins.base.cr.hoodMgr
             next_hood = ZoneUtil.getCanonicalHoodId(next_zone)
             hood_name = hood_mgr.getNameFromId(next_hood)
             origin = builtins.render.find("**/toph_" + hood_name + "_" + str(next_zone))
