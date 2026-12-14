@@ -39,6 +39,8 @@ static void TTALog(NSString *message) {
 @property (nonatomic, copy) NSString *root;
 @property (nonatomic, strong) NSURLSession *proxySession;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, id<WKURLSchemeTask>> *proxyTasks;
+- (void)startResourceProxyForTask:(id<WKURLSchemeTask>)schemeTask relativePath:(NSString *)relativePath;
+- (id<WKURLSchemeTask>)schemeTaskForDataTask:(NSURLSessionTask *)dataTask;
 @end
 
 @implementation TTALocalSchemeHandler
