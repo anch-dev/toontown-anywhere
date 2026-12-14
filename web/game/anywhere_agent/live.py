@@ -84,10 +84,11 @@ class World:
             from toontown.suit import SuitDNA
             place = self.place()
             zone_id = _g(place, "zoneId")
-            if hasattr(quest, "isLocationMatch") and zone_id is not None and not quest.isLocationMatch(zone_id):
+            if quest is not None and hasattr(quest, "isLocationMatch") and zone_id is not None and not quest.isLocationMatch(zone_id):
                 return None
-            cog_type = quest.getCogType() if hasattr(quest, "getCogType") else Quests.Any
-            min_level = quest.getCogLevel() if hasattr(quest, "getCogLevel") else 1
+            cog_type = quest.getCogType() if quest is not None and hasattr(quest, "getCogType") else Quests.Any
+            min_level = quest.getCogLevel() if quest is not None and hasattr(quest, "getCogLevel") else 1
+            quest_kind = quest.__class__.__name__ if quest is not None else ""
             here = self.pos()
             choices = []
             for suit in self.objects("DistributedSuit"):
@@ -95,7 +96,6 @@ class World:
                 name = _g(dna, "name")
                 if not name:
                     continue
-                quest_kind = quest.__class__.__name__
                 if quest_kind.startswith("Skelecog") and not _g(suit, "isSkeleton", 0):
                     continue
                 if quest_kind.startswith("SkeleRevive") and not (_g(suit, "getSkeleRevives", lambda: 0)() > 0):
