@@ -141,7 +141,7 @@ class Agent:
             if fish_task and (w.active_fishing_spot() is not None or w.fishing_entry_pending()):
                 self._status = w.fish_task_tick(*fish_task)
                 return self._draw(None)
-        if self.goal is None and self.auto_quests:
+        if self.goal is None and (self.auto_quests or self.auto_cog_grind):
             self.goal = self._quest_goal()
         target = self._target_pos()
         if target is None:
@@ -182,8 +182,8 @@ class Agent:
         return ("tunnel", origin, event, next_zone)
 
     def _quest_goal(self):
-        entries = quest_view.parse(self.world.raw_quests())
-        if self.selected_quest_id is not None:
+        entries = quest_view.parse(self.world.raw_quests()) if self.auto_quests else []
+        if self.selected_quest_id is not None and self.auto_quests:
             entries = [entry for entry in entries if entry.quest_id == self.selected_quest_id]
             if not entries:
                 self.selected_quest_id = None
