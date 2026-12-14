@@ -98,11 +98,11 @@ jobs:
       run:
         shell: bash
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: tta-client
           path: desktop/client
-      - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
@@ -174,11 +174,11 @@ jobs:
     needs: [prepare, client]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: tta-client
           path: desktop/client
-      - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
@@ -252,11 +252,11 @@ jobs:
     if: github.ref_type == 'tag' || inputs.macos
     runs-on: macos-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: tta-client
           path: desktop/client
-      - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
