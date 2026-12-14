@@ -243,10 +243,32 @@
   });
   async function loadArt() {
     try {
-      if (typeof caches === 'undefined') {                       // not a secure page: no Cache API, just fetch the two pictures
+      // The app's tta-local origin cannot read arbitrary remote responses unless the game server
+      // explicitly grants CORS to that custom origin. Images do not need that permission when
+      // displayed as image elements, so load the optional artwork directly in the native client.
+      if (location.protocol === 'tta-local:') {
+        if (!prefs.base) return; // keep the built-in gradient/title if no resource server was configured
+        bgImg.onload = () => {
+          bgImg.style.display = '';
+          bg.querySelectorAll('.dot').forEach((d) => { d.style.display = 'none'; });
+          haveArt = true;
+          relayout();
+        };
+        bgImg.onerror = () => { bgImg.style.display = 'none'; };
+        logo.onload = () => {
+          logo.style.display = '';
+          title.style.display = 'none';
+          relayout();
+        };
+        logo.onerror = () => { logo.style.display = 'none'; title.style.display = ''; };
+        bgImg.src = prefs.base + '/_ui/sky.jpg';
+        logo.src = prefs.base + '/_ui/logo.png';
+        return;
+      }
+      if (typeof caches === 'undefined') {                       // not a secure page: just fetch the two pictures
         const urls = await Promise.all([prefs.base + '/_ui/sky.jpg', prefs.base + '/_ui/logo.png'].map(async (u) => {
           const r = await fetch(u, { cache: 'no-store' }); return r.ok ? URL.createObjectURL(await r.blob()) : null; }));
-        if (urls[0]) {          // the logo is optional: the sky alone is enough
+        if (urls[0]) {
           bgImg.src = urls[0]; if (urls[1]) logo.src = urls[1];
           await Promise.all([bgImg.decode().catch(() => {}), logo.decode().catch(() => {})]);
           bgImg.style.display = ''; if (urls[1]) { logo.style.display = ''; title.style.display = 'none'; }
@@ -257,7 +279,6 @@
       }
       const cache = await caches.open('ttr-art-v1');
       const get = async (url) => {
-        // ask the server first: a picture it no longer has (404) is dropped from the saved copy; the saved copy is only for when we are offline
         let status = 0, r = null;
         try {
           const n = await fetch(url + '?t=' + Date.now(), { cache: 'no-store' });
@@ -1548,7 +1569,8 @@
     actTarget = {}; GAME_KEYS.forEach(([id, , code]) => { actTarget[id] = code; });
   }
   applyKeySpec();
-  (async () => {            // the newest spec from the server, if it can be reached (the embedded copy is used until then and if it cannot)
+  (async () => {            // native app builds use the exact shared spec embedded at build time; no remote fetch/CORS dependency
+    if (location.protocol === 'tta-local:') return;
     try {
       const r = await fetch(prefs.base + '/_ui/settings-spec.json', { cache: 'no-cache' });
       if (!r.ok) return;
