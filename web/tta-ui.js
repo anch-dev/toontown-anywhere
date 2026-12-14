@@ -559,13 +559,17 @@
     setStatus('Checking game files...', '', 0);
     const base = prefs.base;
     const manifestAt = performance.now();
-    const packs = await (await fetch(base + '/packs.json?t=' + Date.now(), { cache: 'no-store' })).json();
+    const manifestResponse = await fetch(base + '/packs.json?t=' + Date.now(), { cache: 'no-store' });
+    plog('JS| startup manifest-response status=' + manifestResponse.status + ' contentLength=' + (manifestResponse.headers.get('content-length') || 'unknown'));
+    const packs = await manifestResponse.json();
     const total = packs.reduce((a, p) => a + p[1], 0);
-    plog('JS| startup manifest ms=' + Math.round(performance.now() - manifestAt) + ' packs=' + packs.length + ' zipMB=' + Math.round(total / 1e6));
+    plog('JS| startup manifest ms=' + Math.round(performance.now() - manifestAt) + ' packs=' + packs.length + ' zipMB=' + Math.round(total / 1e6) + ' first=' + (packs[0] ? packs[0][0] + ':' + packs[0][1] : 'none'));
     let got = 0, done = 0;
     const cachePrepAt = performance.now();
     let cache = null;
-    try { if (typeof caches !== 'undefined' && !/nocache/.test(location.search)) cache = await caches.open('ttr-packs-v1'); } catch (e) { cache = null; }
+    plog('JS| startup cache-open begin cacheAPI=' + (typeof caches !== 'undefined'));
+    try { if (typeof caches !== 'undefined' && !/nocache/.test(location.search)) cache = await caches.open('ttr-packs-v1'); } catch (e) { cache = null; plog('JS| startup cache-open failed ' + e); }
+    plog('JS| startup cache-open end store=' + (cache ? 'cache-api' : 'indexeddb') + ' ms=' + Math.round(performance.now() - cachePrepAt));
     store.cache = cache;
     if (LOWMEM && !cache) {            // low-memory mode needs the browser to keep the packs: check that it does
       try { await idb.put('tta-probe', new Blob(['x'])); const pb = await idb.get('tta-probe'); await idb.del('tta-probe'); if (!pb) throw new Error('not kept'); }
@@ -586,6 +590,7 @@
       const packAt = performance.now();
       const url = base + '/_packs/' + name + '.zip';
       const key = url + '?s=' + size;
+      plog('JS| startup pack-begin name=' + name + ' expectedBytes=' + size + ' index=' + done + '/' + packs.length);
       let body, putP = null, chunks = null, fresh = false;
       let resp = cache ? await cache.match(key) : null;
       if (cache && !resp && name !== '_code') {            // copy saved by an older page version (its address had no size in it): keep it, so game art is not downloaded twice
@@ -598,6 +603,7 @@
       else if (!resp) {
         fromNet = true; fresh = true;
         resp = await fetch(key, { cache: 'no-store' });
+        plog('JS| startup pack-response name=' + name + ' status=' + resp.status + ' contentLength=' + (resp.headers.get('content-length') || 'unknown') + ' contentType=' + (resp.headers.get('content-type') || 'unknown'));
         if (!resp.ok) throw new Error('could not download ' + name + ' (' + resp.status + ')');
         if (cache) {
           const [x, y] = resp.body.tee();
@@ -606,7 +612,17 @@
         } else { body = resp.body; chunks = []; }
       } else body = resp.body;
       const source = fresh ? 'network' : (blob ? 'indexeddb' : 'cache-api');
-      await streamUnzip(body, (n) => { got += n; upd(fromNet); }, (path, data, off) => {
+      let packBytes = 0, packEntries = 0, lastProgressLog = 0;
+      plog('JS| startup unpack-begin name=' + name + ' source=' + source);
+      await streamUnzip(body, (n) => {
+        got += n; packBytes += n; upd(fromNet);
+        if (packBytes - lastProgressLog >= 2 * 1024 * 1024) {
+          lastProgressLog = packBytes;
+          plog('JS| startup unpack-progress name=' + name + ' bytes=' + packBytes + '/' + size + ' entries=' + packEntries + ' filesMB=' + mbs(MEM.fsBytes));
+        }
+      }, (path, data, off) => {
+        packEntries++;
+        if (packEntries === 1 || packEntries % 500 === 0) plog('JS| startup unpack-entry name=' + name + ' entries=' + packEntries + ' last=' + path);
         const dest = path.startsWith('_code/') ? ASSETS + path.slice(6) : ASSETS + 'resources/' + path;
         if (LOWMEM && data.length > LAZY_MIN && /\/audio\/[^]*\.ogg$/.test(path) && !path.startsWith('_code/')) {
           lazy.set(dest, { key, off, size: data.length });
@@ -619,6 +635,7 @@
         if (LAZYFS && !path.startsWith('_code/') && data.length >= LZ_MIN) { fsLazy(dest, key, off, data.length); return; }
         fsWrite(dest, data.slice());
       }, chunks ? (v) => chunks.push(v) : null);
+      plog('JS| startup unpack-end name=' + name + ' bytes=' + packBytes + '/' + size + ' entries=' + packEntries + ' elapsedMs=' + Math.round(performance.now() - packAt));
       if (putP) await putP;
       if (chunks) { try { await idb.put(key, new Blob(chunks, { type: 'application/zip' })); } catch (e) { console.warn('could not save ' + name, e); } chunks = null; }
       done++; upd(fromNet);
