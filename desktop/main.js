@@ -166,8 +166,8 @@ function runSelfTest(win) {
       const info = await win.webContents.executeJavaScript(
         '({title: document.title, canvases: document.querySelectorAll("canvas").length, botRequested: new URLSearchParams(location.search).get("bot") === "1", resourceServer: window.TTA_RESOURCE_SERVER || "", ' +
         'webgl: !!(function(){try{return document.createElement("canvas").getContext("webgl2")||document.createElement("canvas").getContext("webgl")}catch(e){return null}})(), ' +
-      if (!info.botRequested || !info.resourceServer || !info.webgl || info.canvases < 1) throw new Error('bundled runtime, WebGL, or bot startup flag missing: ' + JSON.stringify(info));
         'ua: navigator.userAgent})');
+      if (!info.botRequested || !info.resourceServer || !info.webgl || info.canvases < 1) throw new Error('bundled runtime, WebGL, or bot startup flag missing: ' + JSON.stringify(info));
       clearTimeout(timer);
       finish(true, JSON.stringify(info) + ' version=' + app.getVersion());
     } catch (e) {
