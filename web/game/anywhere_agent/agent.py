@@ -208,7 +208,8 @@ class Agent:
                 if self.world.npc(entry.to_npc) is not None:
                     self.say("task complete -> return to NPC %s" % entry.to_npc)
                     return ("npc", entry.to_npc)
-                route = self._route_to_zone(self.world.npc_zone(entry.to_npc))
+                npc_zone = self.world.npc_zone(entry.to_npc)
+                route = self._route_to_zone(npc_zone) if npc_zone is not None else None
                 if route is not None:
                     self.say("task complete -> travel to turn-in NPC")
                     return route
@@ -223,7 +224,8 @@ class Agent:
                     if self.world.npc(entry.to_npc) is not None:
                         self.say("%s -> NPC %s" % (kind, entry.to_npc))
                         return ("npc", entry.to_npc)
-                    route = self._route_to_zone(self.world.npc_zone(entry.to_npc))
+                    npc_zone = self.world.npc_zone(entry.to_npc)
+                    route = self._route_to_zone(npc_zone) if npc_zone is not None else None
                     if route is not None:
                         return route
                     self._status = "waiting for target NPC zone or NPC load"
