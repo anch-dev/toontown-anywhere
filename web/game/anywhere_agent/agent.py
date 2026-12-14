@@ -230,7 +230,9 @@ class Agent:
                 except Exception:
                     is_cog_task = kind.startswith(("Cog", "Skelecog"))
                 special = ("VPQuest", "VPNewbieQuest", "CFOQuest", "CFONewbieQuest", "SupervisorQuest", "SupervisorNewbieQuest", "ForemanQuest", "ForemanNewbieQuest")
-                if is_cog_task and kind not in special:
+                if is_cog_task and kind in special:
+                    self._status = "boss objective needs a boss-specific adapter: " + kind
+                elif is_cog_task:
                     target = self.world.nearest_cog(quest)
                     if target is not None:
                         self.say("task target -> matching Cog")
@@ -264,6 +266,8 @@ class Agent:
                         self._status = "recovery task adapter unavailable"
                 elif kind in ("DeliverGagQuest", "TrackChoiceQuest"):
                     self._status = "task needs inventory or choice action"
+                else:
+                    self._status = "task type needs a dedicated adapter: " + kind
         if self.auto_cog_grind:
             target = self.world.nearest_cog(None)
             if target is not None:
