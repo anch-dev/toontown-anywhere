@@ -70,6 +70,19 @@ jobs:
           export DISPLAY_NAME="TT: Anywhere"
           export IPA_NAME=TTAnywhere.ipa
           bash ios/webwrap/assemble.sh "$GITHUB_WORKSPACE"
+      - name: Verify the IPA contains the local game and bot-enabled page
+        run: |
+          python - <<'PY'
+          import glob, zipfile
+          ipa = glob.glob('out/*.ipa')[0]
+          with zipfile.ZipFile(ipa) as z:
+              names = set(z.namelist())
+              required = ('/Client/index.html', '/Client/tta-ui.js', '/Client/tta-audio.js', '/Client/tta-icons.js')
+              missing = [item for item in required if not any(item in name for name in names)]
+              if missing:
+                  raise SystemExit('IPA is missing bundled client files: ' + ', '.join(missing))
+              print('Verified bundled client files in', ipa)
+          PY
       - uses: actions/upload-artifact@v4
         continue-on-error: true            # (the account's artifact storage can be full: the release upload below does not depend on it)
         with:
