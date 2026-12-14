@@ -19,7 +19,7 @@ jobs:
         run: python -m pip install --upgrade pip pygbag==0.9.3 pytz
       - name: Build the browser game
         run: pygbag --build web/game
-      - name: Add the Toontown: Anywhere page shell
+      - name: Add the Toontown Anywhere page shell
         run: python web/patch_web.py auto
       - name: Package the deployable page
         run: |

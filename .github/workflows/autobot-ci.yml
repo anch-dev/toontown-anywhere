@@ -1,0 +1,24 @@
+name: Autobot code checks
+on:
+  push:
+    paths:
+      - "web/game/anywhere_agent/**"
+      - "tests/**"
+      - ".github/workflows/autobot-ci.yml"
+  pull_request:
+    paths:
+      - "web/game/anywhere_agent/**"
+      - "tests/**"
+      - ".github/workflows/autobot-ci.yml"
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile bot modules
+        run: python -m compileall -q web/game/anywhere_agent
+      - name: Run bot unit tests
+        run: python -m unittest discover -s tests -v

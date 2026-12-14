@@ -45,6 +45,453 @@ class World:
     def raw_quests(self):
         return _g(self.av, "quests", []) or []
 
+    def quest(self, quest_id):
+        try:
+            from toontown.quest import Quests
+            return Quests.getQuest(quest_id)
+        except Exception:
+            return None
+
+    def quest_lines(self):
+        from anywhere_agent.quest_view import parse
+        lines = []
+        for entry in parse(self.raw_quests()):
+            q = self.quest(entry.quest_id)
+            if q is None:
+                lines.append("Task %s: details unavailable" % entry.quest_id)
+                continue
+            try:
+                title = q.getString()
+            except Exception:
+                title = q.__class__.__name__
+            try:
+                progress = q.getProgressString(self.av, list(entry))
+                if progress:
+                    title += " - " + progress
+            except Exception:
+                pass
+            lines.append(title)
+        return lines
+
+    def quest_summary(self):
+        lines = self.quest_lines()
+        return "\n".join("- " + line for line in lines[:5]) if lines else "No active ToonTasks detected."
+
+    def nearest_cog(self, quest):
+        """Find a live street Cog matching the active CogQuest's location/type/level constraints."""
+        try:
+            from toontown.quest import Quests
+            from toontown.suit import SuitDNA
+            place = self.place()
+            zone_id = _g(place, "zoneId")
+            if quest is not None and hasattr(quest, "isLocationMatch") and zone_id is not None and not quest.isLocationMatch(zone_id):
+                return None
+            cog_type = quest.getCogType() if quest is not None and hasattr(quest, "getCogType") else Quests.Any
+            min_level = quest.getCogLevel() if quest is not None and hasattr(quest, "getCogLevel") else 1
+            quest_kind = quest.__class__.__name__ if quest is not None else ""
+            here = self.pos()
+            choices = []
+            for suit in self.objects("DistributedSuit"):
+                dna = _g(suit, "dna")
+                name = _g(dna, "name")
+                if not name:
+                    continue
+                if quest_kind.startswith("Skelecog") and not _g(suit, "isSkeleton", 0):
+                    continue
+                if quest_kind.startswith("SkeleRevive") and not (_g(suit, "getSkeleRevives", lambda: 0)() > 0):
+                    continue
+                if cog_type is not Quests.Any and cog_type != Quests.Any:
+                    if cog_type in ("c", "l", "m", "s"):
+                        if SuitDNA.getSuitDept(name) != cog_type:
+                            continue
+                    elif name != cog_type:
+                        continue
+                level_fn = _g(suit, "getActualLevel")
+                level = level_fn() if callable(level_fn) else _g(suit, "level", 1)
+                if level < min_level:
+                    continue
+                hp = _g(suit, "currHP", 1)
+                if hp <= 0:
+                    continue
+                pos = self.obj_pos(suit)
+                dist2 = sum((pos[i] - here[i]) ** 2 for i in range(3))
+                choices.append((dist2, suit))
+            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+        except Exception:
+            return None
+
+    def nearest_recovery_cog(self, quest):
+        try:
+            from toontown.quest import Quests
+            from toontown.suit import SuitDNA
+            place = self.place()
+            zone_id = _g(place, "zoneId")
+            if hasattr(quest, "isLocationMatch") and zone_id is not None and not quest.isLocationMatch(zone_id):
+                return None
+            holder = quest.getHolder()
+            holder_type = quest.getHolderType()
+            here = self.pos()
+            choices = []
+            for suit in self.objects("DistributedSuit"):
+                dna = _g(suit, "dna")
+                name = _g(dna, "name")
+                if not name:
+                    continue
+                if holder is not Quests.Any and holder != Quests.Any:
+                    if holder_type == "type" and name != holder:
+                        continue
+                    if holder_type == "track" and SuitDNA.getSuitDept(name) != holder:
+                        continue
+                    if holder_type == "level":
+                        fn = _g(suit, "getActualLevel")
+                        level = fn() if callable(fn) else _g(suit, "level", 0)
+                        if level != holder:
+                            continue
+                if _g(suit, "currHP", 1) <= 0:
+                    continue
+                pos = self.obj_pos(suit)
+                dist2 = sum((pos[i] - here[i]) ** 2 for i in range(3))
+                choices.append((dist2, suit))
+            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+        except Exception:
+            return None
+
+    def nearest_fishing_spot(self, quest):
+        try:
+            place = self.place()
+            zone_id = _g(place, "zoneId")
+            if hasattr(quest, "isLocationMatch") and zone_id is not None and not quest.isLocationMatch(zone_id):
+                return None
+            here = self.pos()
+            choices = []
+            for spot in self.objects("DistributedFishingSpot"):
+                node = _g(spot, "nodePath")
+                if node is None or node.isEmpty():
+                    continue
+                p = node.getPos(builtins.render)
+                pos = (p[0], p[1], p[2])
+                dist2 = sum((pos[i] - here[i]) ** 2 for i in range(3))
+                choices.append((dist2, spot))
+            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+        except Exception:
+            return None
+
+    def fishing_spot_pos(self, spot):
+        p = spot.nodePath.getPos(builtins.render)
+        return (p[0], p[1], p[2])
+
+    def enter_fishing(self, spot):
+        try:
+            if getattr(self, "_fish_enter_pending", False):
+                return True
+            place = self.place()
+            if place is None or place.fsm.getCurrentState().getName() not in ("walk", "swim"):
+                return False
+            self._fish_enter_pending = True
+            spot.d_requestEnter()
+            return True
+        except Exception:
+            self._fish_enter_pending = False
+            return False
+
+    def active_fishing_spot(self):
+        for spot in self.objects("DistributedFishingSpot"):
+            if _g(spot, "localToonFishing", 0) and _g(spot, "av") is self.av:
+                self._fish_enter_pending = False
+                return spot
+        return None
+
+    def fishing_entry_pending(self):
+        return bool(getattr(self, "_fish_enter_pending", False))
+
+    def fish_task_tick(self, entry, quest):
+        """Cast toward the live fish targets using the game's own fishing FSM and server messages."""
+        spot = self.active_fishing_spot()
+        progress = entry.progress & 65535
+        if progress >= quest.getNumItems():
+            if spot is not None and not getattr(self, "_fish_exit_requested", False):
+                try:
+                    spot.d_requestExit()
+                    self._fish_exit_requested = True
+                except Exception:
+                    pass
+            return "Fishing objective complete; returning to task NPC."
+        if spot is None:
+            return "Waiting for fishing spot entry." if self.fishing_entry_pending() else "Walking to a fishing spot."
+        try:
+            state = spot.fsm.getCurrentState().getName()
+            if state == "waiting":
+                spot.fsm.request("localAdjusting")
+                state = "localAdjusting"
+            if state == "reward":
+                track = _g(spot, "track")
+                if track is not None and track.isPlaying():
+                    return "Reeling in the catch."
+                spot.fsm.request("localAdjusting")
+                state = "localAdjusting"
+            if state == "localAdjusting":
+                targets = list(_g(_g(spot, "pond"), "targets", {}).values())
+                if not targets:
+                    return "Waiting for fish to appear."
+                origin = spot.angleNP.getPos(builtins.render)
+                candidates = []
+                for target in targets:
+                    p = target.getPos(builtins.render)
+                    dx, dy = p[0] - origin[0], p[1] - origin[1]
+                    distance = (dx * dx + dy * dy) ** 0.5
+                    candidates.append((distance, dx, dy))
+                distance, dx, dy = min(candidates, key=lambda item: item[0])
+                best = None
+                for step in range(15, 101):
+                    power = step / 100.0
+                    angle = power * spot.angleMax * 0.017453292519943295
+                    velocity = power * spot.vZeroMax
+                    water = _g(spot, "waterLevel", 0.0)
+                    discriminant = (velocity * __import__("math").sin(angle)) ** 2 + 64.4 * max(0.1, 8.5 - water)
+                    flight = (velocity * __import__("math").sin(angle) + discriminant ** 0.5) / 32.2
+                    reach = velocity * __import__("math").cos(angle) * flight
+                    error = abs(reach - distance)
+                    if best is None or error < best[0]:
+                        best = (error, power)
+                if best is None:
+                    return "Could not calculate a fishing cast."
+                import math
+                heading = math.degrees(math.atan2(dx, dy))
+                spot.angleNP.setH(builtins.render, heading)
+                spot.power = best[1]
+                spot.fsm.request("localCasting")
+                return "Casting toward a fish target."
+            if state in ("fishing", "waitForAI", "localCasting"):
+                return "Waiting for a fish bite or catch."
+            return "Fishing state: " + state
+        except Exception as exc:
+            return "Fishing adapter error: %s" % exc
+
+    def npc_zone(self, npc_id):
+        try:
+            from toontown.toon import NPCToons
+            for zone_id, npc_ids in NPCToons.zone2NpcDict.items():
+                if npc_id in npc_ids:
+                    return zone_id
+            desc = NPCToons.NPCToonDict.get(npc_id)
+            if desc:
+                return desc[0]
+        except Exception:
+            pass
+        return None
+
+    def in_dynamic_zone(self):
+        try:
+            from toontown.hood import ZoneUtil
+            return ZoneUtil.isDynamicZone(self.place().getZoneId())
+        except Exception:
+            return False
+
+    def current_canonical_zone(self):
+        try:
+            from toontown.hood import ZoneUtil
+            return ZoneUtil.getCanonicalZoneId(self.place().getZoneId())
+        except Exception:
+            return None
+
+    def navigation_goal(self, target_zone, avoid_zones=None):
+        """Pick the next link tunnel toward a quest zone, or roam to an unvisited zone for Anywhere tasks."""
+        try:
+            from toontown.hood import ZoneUtil
+            current = ZoneUtil.getCanonicalZoneId(self.place().getZoneId())
+            hood_mgr = builtins.base.cr.hoodMgr
+            if not isinstance(target_zone, int) or target_zone <= 0:
+                avoid = set(avoid_zones or ())
+                choices = []
+                matches = builtins.render.findAllMatches("**/toph_*")
+                for i in range(matches.getNumPaths()):
+                    origin = matches.getPath(i)
+                    parts = origin.getName().split("_")
+                    if len(parts) < 3:
+                        continue
+                    hood_name, zone_text = parts[1], parts[2]
+                    try:
+                        zone_id = ZoneUtil.getCanonicalZoneId(int(zone_text))
+                    except Exception:
+                        continue
+                    if zone_id == current or zone_id in avoid:
+                        continue
+                    p = origin.getPos(builtins.render)
+                    here = self.pos()
+                    dist2 = (p[0] - here[0]) ** 2 + (p[1] - here[1]) ** 2 + (p[2] - here[2]) ** 2
+                    event = "entertunnel_trigger_" + hood_name + "_" + zone_text
+                    choices.append((dist2, origin, event, zone_id))
+                if not choices:
+                    return None
+                _, origin, event, zone_id = min(choices, key=lambda item: item[0])
+                return (origin, event, zone_id)
+
+            target = ZoneUtil.getCanonicalZoneId(target_zone)
+            if current == target:
+                return None
+            current_hood = ZoneUtil.getCanonicalHoodId(current)
+            target_hood = ZoneUtil.getCanonicalHoodId(target)
+            if current_hood != target_hood:
+                next_zone = current_hood if current != current_hood else target_hood
+            elif current != current_hood and target != current_hood:
+                next_zone = current_hood
+            else:
+                next_zone = target
+            next_hood = ZoneUtil.getCanonicalHoodId(next_zone)
+            hood_name = hood_mgr.getNameFromId(next_hood)
+            origin = builtins.render.find("**/toph_" + hood_name + "_" + str(next_zone))
+            if origin.isEmpty():
+                return None
+            event = "entertunnel_trigger_" + hood_name + "_" + str(next_zone)
+            return (origin, event, next_zone)
+        except Exception:
+            return None
+
+    def tunnel_pos(self, origin):
+        p = origin.getPos(builtins.render)
+        return (p[0], p[1], p[2])
+
+    def enter_tunnel(self, event):
+        try:
+            place = self.place()
+            if place is None or place.fsm.getCurrentState().getName() != "walk":
+                return False
+            builtins.messenger.send(event)
+            return True
+        except Exception:
+            return False
+
+    def interact_npc(self, npc_id):
+        """Enter the same NPC interaction path used by the game's collision trigger."""
+        npc = self.npc(npc_id)
+        place = self.place()
+        if npc is None or place is None:
+            return False
+        try:
+            if place.fsm.getCurrentState().getName() not in ("walk", "swim"):
+                return False
+            handler = _g(npc, "handleCollisionSphereEnter")
+            if not callable(handler):
+                return False
+            handler(None)
+            self._active_npc_id = npc_id
+            return True
+        except Exception:
+            return False
+
+    def npc_interaction_tick(self, selected_quest_id=None):
+        """Advance NPC quest pages and make explicit quest/track choices through the client's own handlers."""
+        if self.place_state() != "quest":
+            self._active_npc_id = None
+            return None
+        npc_id = getattr(self, "_active_npc_id", None)
+        npc = self.npc(npc_id) if npc_id is not None else None
+        if npc is None:
+            return "Waiting for the NPC response."
+        try:
+            quest_gui = _g(npc, "questChoiceGui")
+            if quest_gui is not None:
+                posters = _g(quest_gui, "questChoicePosters", []) or []
+                choices = []
+                for poster in posters:
+                    button = _g(poster, "chooseButton")
+                    try:
+                        args = button["extraArgs"] or []
+                    except Exception:
+                        args = _g(button, "extraArgs", []) or []
+                    if args:
+                        choices.append(args[0])
+                if choices:
+                    choice = selected_quest_id if selected_quest_id in choices else choices[0]
+                    npc.sendChooseQuest(choice)
+                    return "Selected NPC task offer %s." % choice
+                return "Waiting for NPC task choices."
+            track_gui = _g(npc, "trackChoiceGui")
+            if track_gui is not None:
+                posters = _g(track_gui, "trackChoicePosters", []) or []
+                tracks = []
+                for poster in posters:
+                    button = _g(poster, "chooseButton")
+                    try:
+                        args = button["extraArgs"] or []
+                    except Exception:
+                        args = _g(button, "extraArgs", []) or []
+                    if args:
+                        tracks.append(args[0])
+                if tracks:
+                    try:
+                        counts = [(sum(self.num_item(track, level) for level in range(7)), track) for track in tracks]
+                        choice = max(counts)[1]
+                    except Exception:
+                        choice = tracks[0]
+                    npc.sendChooseTrack(choice)
+                    return "Selected gag track %s." % choice
+                return "Waiting for gag-track choices."
+            event = npc.uniqueName("doneChatPage")
+            accepting = _g(npc, "isAccepting")
+            if callable(accepting) and accepting(event):
+                builtins.messenger.send(event)
+                return "Advanced NPC dialogue."
+            movie = _g(npc, "curQuestMovie")
+            if movie is not None:
+                timeout = _g(movie, "timeout")
+                if callable(timeout):
+                    timeout(fFinish=1)
+                    return "Finished scripted NPC dialogue."
+            return "Waiting for NPC dialogue."
+        except Exception as exc:
+            return "NPC dialogue adapter error: %s" % exc
+
+    def nearest_building_door(self, quest):
+        try:
+            place = self.place()
+            zone_id = _g(place, "zoneId")
+            if hasattr(quest, "isLocationMatch") and zone_id is not None and not quest.isLocationMatch(zone_id):
+                return None
+            from toontown.quest import Quests
+            wanted_track = quest.getBuildingTrack()
+            wanted_floors = quest.getNumFloors()
+            doors = self.objects("DistributedDoor")
+            here = self.pos()
+            choices = []
+            for building in self.objects("DistributedBuilding"):
+                if wanted_track is not Quests.Any and _g(building, "track") != wanted_track:
+                    continue
+                floors = _g(building, "numFloors", None)
+                if floors is not None and floors != wanted_floors:
+                    continue
+                block = _g(building, "block")
+                for door in doors:
+                    if _g(door, "block") != block:
+                        continue
+                    try:
+                        if not callable(_g(door, "getDoorNodePath")):
+                            continue
+                        p = door.getDoorNodePath().getPos(builtins.render)
+                        pos = (p[0], p[1], p[2])
+                        dist2 = sum((pos[i] - here[i]) ** 2 for i in range(3))
+                        choices.append((dist2, door))
+                    except Exception:
+                        continue
+            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+        except Exception:
+            return None
+
+    def door_pos(self, door):
+        p = door.getDoorNodePath().getPos(builtins.render)
+        return (p[0], p[1], p[2])
+
+    def enter_building(self, door):
+        try:
+            place = self.place()
+            if place is None or place.fsm.getCurrentState().getName() != "walk":
+                return False
+            door.doorTrigger()
+            return True
+        except Exception:
+            return False
+
+
     # ---- place / battle ----
     def place(self):
         pg = _g(builtins.base.cr, "playGame")
