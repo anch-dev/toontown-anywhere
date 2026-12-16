@@ -63,7 +63,7 @@ jobs:
         env:
           RESOURCE_SERVER: ${{ inputs.resource_server || vars.GAME_SERVER_URL || 'https://toontown.puffsco.com' }}
         run: |
-          pygbag --build web/game
+          bash web/build_client.sh
           python web/patch_web.py auto "$RESOURCE_SERVER"
       - name: Build the iOS app
         env:

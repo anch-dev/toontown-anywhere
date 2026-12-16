@@ -18,7 +18,7 @@ jobs:
       - name: Install the web build tools
         run: python -m pip install --upgrade pip pygbag==0.9.3 pytz
       - name: Build the browser game
-        run: pygbag --build web/game
+        run: bash web/build_client.sh
       - name: Add the Toontown Anywhere page shell
         run: python web/patch_web.py auto
       - name: Package the deployable page

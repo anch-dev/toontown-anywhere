@@ -25,7 +25,7 @@ jobs:
       - name: Build the local game runtime and bot engine
         run: |
           python -m pip install --upgrade pip pygbag==0.9.3 pytz
-          pygbag --build web/game
+          bash web/build_client.sh
           python web/patch_web.py auto https://toontown.puffsco.com
       - uses: actions/upload-artifact@v4
         with:
