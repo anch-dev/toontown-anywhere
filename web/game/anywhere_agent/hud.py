@@ -99,13 +99,13 @@ class Hud:
         self._queue = self._OnscreenText(
             text="Loading tasks...", pos=(-0.80, -0.51), scale=0.030,
             fg=(0.92, 0.94, 1, 1), shadow=(0, 0, 0, 0.8),
-            align=TextNode.ALeft, mayChange=True, parent=self._panel)
+            align=self._TextNode.ALeft, mayChange=True, parent=self._panel)
         self._menu_labels.append(self._queue)
         self._label("ACTIVITY", (-0.82, 0, -0.66), 0.043, (0.55, 0.78, 1, 1))
         self._activity = self._OnscreenText(
             text="", pos=(-0.80, -0.76), scale=0.026,
             fg=(0.75, 0.9, 0.78, 1), shadow=(0, 0, 0, 0.8),
-            align=TextNode.ALeft, mayChange=True, parent=self._panel)
+            align=self._TextNode.ALeft, mayChange=True, parent=self._panel)
         self._menu_labels.append(self._activity)
         self._panel.hide()
 

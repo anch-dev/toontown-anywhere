@@ -492,6 +492,129 @@ class World:
             return False
 
 
+    # ---- NPCs that are not a fixed id (HQ officers, tailors), shops, trolley ----
+    def npc_type(self, npc_id):
+        try:
+            from toontown.toon import NPCToons
+            return NPCToons.NPCToonDict[npc_id][5]
+        except Exception:
+            return None
+
+    def turnin_npc(self, to_npc):
+        """The loaded NPC that can take a task: the exact NPC, or any HQ officer / tailor / NPC for the special targets."""
+        from anywhere_agent import turnin
+        kind = turnin.special_kind(to_npc)
+        return self.npc(to_npc) if kind is None else self.nearest_npc_of_kind(kind)
+
+    def nearest_npc_of_kind(self, kind):
+        from anywhere_agent import turnin
+        try:
+            here, best = self.pos(), None
+            for o in self.objects("DistributedNPC"):
+                npc_id = _g(o, "npcId")
+                if npc_id is None or not turnin.matches(kind, self.npc_type(npc_id)):
+                    continue
+                p = self.obj_pos(o)
+                d = sum((p[i] - here[i]) ** 2 for i in range(3))
+                if best is None or d < best[0]:
+                    best = (d, o)
+            return best[1] if best else None
+        except Exception:
+            return None
+
+    def special_npc_zone(self, kind):
+        """Interior zone of the HQ / tailor / Gag Shop clerk in the hood the toon is in."""
+        from anywhere_agent import turnin
+        want = turnin.wanted_type(kind)
+        if want is None:
+            return None
+        try:
+            from toontown.toon import NPCToons
+            from toontown.hood import ZoneUtil
+            hood = ZoneUtil.getCanonicalHoodId(self.place().getZoneId())
+            for desc in NPCToons.NPCToonDict.values():
+                if desc[5] == want and ZoneUtil.getCanonicalHoodId(desc[0]) == hood:
+                    return desc[0]
+        except Exception:
+            pass
+        return None
+
+    def _nearest_door(self, doors):
+        here, best = self.pos(), None
+        for door in doors:
+            try:
+                p = door.getDoorNodePath().getPos(builtins.render)
+            except Exception:
+                continue
+            d = sum((p[i] - here[i]) ** 2 for i in range(3))
+            if best is None or d < best[0]:
+                best = (d, door)
+        return best[1] if best else None
+
+    def door_into_zone(self, zone_id):
+        """A loaded door that leads into the building interior `zone_id` (interior zones are branch + 500 + block)."""
+        return self._nearest_door([d for d in self.objects("DistributedDoor") if _g(d, "otherZoneId") == zone_id])
+
+    def in_toon_interior(self):
+        try:
+            from toontown.hood import ZoneUtil
+            zid = self.place().getZoneId()
+            return bool(ZoneUtil.isInterior(zid)) and not ZoneUtil.isDynamicZone(zid)
+        except Exception:
+            return False
+
+    def interior_exit_door(self):
+        try:
+            from toontown.hood import ZoneUtil
+            zid = self.place().getZoneId()
+            return self._nearest_door([d for d in self.objects("DistributedDoor")
+                                       if _g(d, "zoneId") == zid and ZoneUtil.isInterior(_g(d, "zoneId", 0))])
+        except Exception:
+            return None
+
+    def quest_carry_limit(self):
+        try:
+            return int(self.av.getQuestCarryLimit())
+        except Exception:
+            return 1
+
+    def trolley(self):
+        try:
+            here, best = self.pos(), None
+            for o in self.objects("DistributedTrolley"):
+                p = self.obj_pos(o)
+                d = sum((p[i] - here[i]) ** 2 for i in range(3))
+                if best is None or d < best[0]:
+                    best = (d, o)
+            return best[1] if best else None
+        except Exception:
+            return None
+
+    def board_trolley(self, trolley):
+        """Same entry the game's trolley collision sphere uses."""
+        try:
+            if self.place_state() != "walk":
+                return False
+            trolley.handleEnterTrolleySphere(None)
+            return True
+        except Exception:
+            return False
+
+    def purchase_select(self, track, level):
+        """Press a gag in the Gag Shop: the same event the inventory buttons send (one gag per jellybean)."""
+        builtins.messenger.send("inventory-selection", [track, level])
+
+    def purchase_leave(self):
+        for clerk in self.objects("DistributedNPCClerk"):
+            purchase = _g(clerk, "purchase")
+            if purchase is not None:
+                try:
+                    purchase.handleDone(0)
+                    return True
+                except Exception:
+                    pass
+        return False
+
     # ---- place / battle ----
     def place(self):
         pg = _g(builtins.base.cr, "playGame")

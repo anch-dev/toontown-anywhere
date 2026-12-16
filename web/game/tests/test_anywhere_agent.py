@@ -30,6 +30,7 @@ class FakeWorld:
     def input_set(self, name, on): self.inputs[name] = on
     def input_is_set(self, name): return bool(self.inputs.get(name))
     def physical_down(self): return self.physical
+    def in_toon_interior(self): return False
 
 
 class PureBotTests(unittest.TestCase):
