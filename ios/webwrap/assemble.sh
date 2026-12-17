@@ -46,8 +46,14 @@ fi
 python3 -m pip install --quiet pillow > /dev/null 2>&1 || pip3 install --quiet pillow > /dev/null 2>&1 || true
 python3 "$W/ios/panda_ios/make_icon.py" "$APP" || echo "icon generation failed (the default icon is used)"
 
+CLIENT="$W/web/game/build/web"
+[ -f "$CLIENT/index.html" ] || { echo "FATAL: bundled client missing at $CLIENT/index.html; run pygbag --build web/game and web/patch_web.py first"; exit 1; }
+mkdir -p "$APP/Client"
+cp -R "$CLIENT/." "$APP/Client/"
+echo "Bundled client files: $(find "$APP/Client" -type f | wc -l | tr -d " ")"
+
 xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc -Wno-deprecated-declarations \
-  -DPAGE_URL="@\"$PAGE\"" "$W/ios/webwrap/main.m" -framework UIKit -framework WebKit -framework Foundation -framework AVFoundation \
+  "$W/ios/webwrap/main.m" -framework UIKit -framework WebKit -framework Foundation -framework AVFoundation \
   -o "$APP/TTWeb"
 [ -x "$APP/TTWeb" ] || { echo "FATAL: the executable was not built"; exit 1; }
 mkdir -p "$W/out/Payload" && cp -R "$APP" "$W/out/Payload/" && (cd "$W/out" && zip -qr "$IPA_NAME" Payload) && ls -la "$W/out/$IPA_NAME"

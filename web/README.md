@@ -23,7 +23,7 @@ background and system fonts) and an optional `logo.png`.
 2. Build the page from the glue code:
 
    ```
-   pygbag --build web/game          # makes web/game/build/web/
+   bash web/build_client.sh          # runs pygbag under the app name game_ot; makes web/game/build/web/
    python web/patch_web.py auto     # "auto": the page connects to wss://<its own site>/ws
    ```
 

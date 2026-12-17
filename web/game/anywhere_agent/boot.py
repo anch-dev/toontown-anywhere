@@ -11,7 +11,7 @@ def install(hud=True):
     from anywhere_agent.agent import Agent
     from anywhere_agent.live import World
     world = World()
-    _agent = Agent(world)
+    _agent = Agent(world, log=print)       # print -> console -> the app's shareable bot log
     base = builtins.base
 
     def _task(task):

@@ -1,8 +1,9 @@
 """The bot brain: one tick per frame. Starts PAUSED; F8 / the BOT button toggles; any human input pauses it at once."""
+import math
 import time
 from collections import deque
 
-from anywhere_agent import battle_choice, geometry, quest_view
+from anywhere_agent import activities, battle_choice, gags, nav, quest_view, turnin
 from anywhere_agent.stuck import StuckDetector
 from anywhere_agent.takeover import HumanGuard
 
@@ -10,8 +11,11 @@ CTRL = ("forward", "turnLeft", "turnRight")
 
 
 class Agent:
-    def __init__(self, world, hud=None, clock=time.monotonic, low_hp_frac=0.3):
+    def __init__(self, world, hud=None, clock=time.monotonic, low_hp_frac=0.3, log=None):
         self.world, self.hud, self.clock = world, hud, clock
+        self._sink = log                   # called with each diagnostic line (the app's shareable log); None in tests
+        self._last_line = ("", -99.0)
+        self._beat_at = 0.0
         self.low_hp_frac = low_hp_frac
         self.paused = True
         self.goal = None                 # ("point", x, y, z) | ("npc", npc_id)
@@ -27,12 +31,36 @@ class Agent:
         self._recover_until = 0.0
         self._recoveries = 0
         self._battle_seen = None
+        self._battle_retry_at = 0.0
         self._status = ""
         self._manual_guard_after = 0.0
+        self._blocked = {}                 # quest_id -> why the bot cannot do it (shown in the menu)
+        self._purchase = None              # gags.PurchasePlan while a delivery task needs gags bought
+        self._pickup = activities.PickupLimiter(clock)
+        self._wait = activities.Waiter(480.0, clock)   # time spent in a state the bot cannot act in (loading, minigame...)
+        self._interior_since = None
+        self._nav = nav.Navigator(clock)
+        self._nav_goal = None
+        self._nav_act = None
+        self._nav_t = -1.0
+        self._ignored = {}                 # goal key -> time until which the bot will not try that target again
+        self._abandons = []                # times of recent give-ups, to stop when nothing is reachable
+        self._lost_since = None
 
     # ---- control surface ----
+    def _emit(self, line):
+        if self._sink is not None:
+            try:
+                self._sink("[bot] " + line)
+            except Exception:
+                pass
+
     def say(self, msg):
         self.log.append(msg)
+        now = self.clock()
+        if msg != self._last_line[0] or now - self._last_line[1] > 3.0:
+            self._last_line = (msg, now)
+            self._emit(msg)
 
     def toggle(self):
         self.resume() if self.paused else self.pause("hotkey")
@@ -48,6 +76,8 @@ class Agent:
         self._manual_guard_after = self.clock() + 0.35
         self._recoveries = 0
         self.stuck.reset()
+        self._nav.reset()
+        self._abandons = []
         self.say("AUTO on")
 
     def toggle_auto_quests(self):
@@ -91,12 +121,14 @@ class Agent:
         self.say("Task selection: " + (str(self.selected_quest_id) if self.selected_quest_id is not None else "all active tasks"))
 
     def activity_summary(self):
-        return "Bot: %s | Tasks: %s | Battles: %s | Cog grind: %s\n%s" % (
+        last = self.log[-1] if self.log else "No recent activity"
+        blocked = "; ".join("task %s: %s" % kv for kv in list(self._blocked.items())[:2])
+        return "Bot: %s | Tasks: %s | Battles: %s | Cog grind: %s\n%s%s" % (
             "PAUSED" if self.paused else "RUNNING",
             "ON" if self.auto_quests else "OFF",
             "ON" if self.auto_battle else "OFF",
             "ON" if self.auto_cog_grind else "OFF",
-            self.log[-1] if self.log else "No recent activity")
+            last, ("\nNot automated: " + blocked) if blocked else "")
 
     def goto(self, x, y, z=0.0):
         self.goal = ("point", x, y, z)
@@ -140,6 +172,9 @@ class Agent:
                 self._status = "BATTLE (MANUAL)"
             return self._draw(None)
         self._battle_seen = None
+        if self._purchase is not None and state == "purchase":
+            self._release()
+            return self._purchase_tick()
         if self.auto_quests:
             npc_status = w.npc_interaction_tick(self.selected_quest_id)
             if npc_status:
@@ -149,19 +184,54 @@ class Agent:
             if fish_task and (w.active_fishing_spot() is not None or w.fishing_entry_pending()):
                 self._status = w.fish_task_tick(*fish_task)
                 return self._draw(None)
+        if state not in ("walk", "swim"):
+            # loading screens, minigames, the trolley, shops, dialogs: nothing to steer, so hold no controls and wait
+            self._release()
+            self._status = "busy: %s" % (state or "loading")
+            self._wait.tick()
+            if self._wait.expired():
+                self.pause("stuck waiting in state %r for over %d minutes - please take over" % (state, self._wait.limit // 60))
+            return self._draw(None)
+        self._wait.reset()
+        if w.in_toon_interior():
+            if self._interior_since is None:
+                self._interior_since = self.clock()
+        else:
+            self._interior_since = None
+        self._prune_ignored()
+        w.exclude_ids = self._ignored_ids()
         if self.goal is None and (self.auto_quests or self.auto_cog_grind):
             self.goal = self._quest_goal()
+        if self.goal != self._nav_goal:
+            self._nav.reset()
+            self._nav_goal, self._nav_act, self._lost_since = self.goal, None, None
         target = self._target_pos()
         if target is None:
             self._release()
-            self._status = "idle (no goal)" if self.goal is None else "waiting: target not loaded"
+            if self.goal is None:
+                self._status = "idle (no goal)"
+            else:
+                self._status = "waiting: target not loaded"
+                if self._lost_since is None:
+                    self._lost_since = self.clock()
+                elif self.clock() - self._lost_since > 6.0:
+                    self.say("target disappeared, dropping the goal")
+                    self.goal = None
             return self._draw(None)
+        self._lost_since = None
         self._walk(target)
         return self._draw(target)
 
     def _draw(self, target):
         hp, mx = self.world.hp() if self.world.ready() else (0, 0)
         status = "%s | hp %s/%s | goal %s" % (self._status, hp, mx, self.goal)
+        now = self.clock()
+        if self._sink is not None and not self.paused and now - self._beat_at >= 20.0:
+            self._beat_at = now
+            try:
+                self._emit("hb pos %.0f,%.0f h %.0f | %s | walls known %d" % (*self.world.pos()[:2], self.world.heading(), status, len(self._nav.walls)))
+            except Exception:
+                self._emit("hb " + status)
         if self.hud:
             self.hud.update(status, list(self.log), target, self.world.pos())
         return status
@@ -196,99 +266,225 @@ class Agent:
         self.say("travel route -> zone %s" % next_zone)
         return ("tunnel", origin, event, next_zone)
 
-    def _quest_goal(self):
-        if self.world.in_dynamic_zone():
-            self._status = "inside an interior; waiting for the current activity to finish"
+    # ---- task planning ----
+    def _block(self, quest_id, reason):
+        if self._blocked.get(quest_id) != reason:
+            self._blocked[quest_id] = reason
+            self.say("task %s: %s" % (quest_id, reason))
+
+    def _purchase_tick(self):
+        w, plan = self.world, self._purchase
+        kind, arg = plan.step(w.num_item(plan.track, plan.level))
+        if kind == "pick":
+            w.purchase_select(*arg)
+            self.say("buying gag track %d level %d (%d/%d)" % (arg[0], arg[1], w.num_item(*arg), plan.need))
+            self._status = "buying gags"
+        elif kind == "done":
+            w.purchase_leave()
+            self.say("bought the gags for task %s" % plan.quest_id)
+            self._purchase = None
+            self._status = "leaving the Gag Shop"
+        elif kind == "fail":
+            w.purchase_leave()
+            self._block(plan.quest_id, arg)
+            self._purchase = None
+            self._status = "gag purchase failed"
+        else:
+            self._status = "buying gags"
+        return self._draw(None)
+
+    def _enter_zone(self, zone):
+        """Get into the building (or hood) that holds `zone`: by its door when loaded, else through the hood tunnels."""
+        if zone is None:
             return None
-        entries = quest_view.parse(self.world.raw_quests()) if self.auto_quests else []
-        if self.selected_quest_id is not None and self.auto_quests:
-            entries = [entry for entry in entries if entry.quest_id == self.selected_quest_id]
-            if not entries:
-                self.selected_quest_id = None
-                self.say("Selected task is no longer active; returning to automatic task order")
-                entries = quest_view.parse(self.world.raw_quests())
-        for entry in entries:
-            if self.world.complete(entry) and entry.to_npc is not None:
-                if self.world.npc(entry.to_npc) is not None:
-                    self.say("task complete -> return to NPC %s" % entry.to_npc)
-                    return ("npc", entry.to_npc)
-                npc_zone = self.world.npc_zone(entry.to_npc)
-                route = self._route_to_zone(npc_zone) if npc_zone is not None else None
-                if route is not None:
-                    self.say("task complete -> travel to turn-in NPC")
-                    return route
-                self._status = "waiting for task turn-in NPC"
-                continue
-            quest = self.world.quest(entry.quest_id)
-            if quest is None:
-                continue
-            kind = quest.__class__.__name__
-            if kind in ("VisitQuest", "DeliverItemQuest"):
-                if entry.to_npc is not None:
-                    if self.world.npc(entry.to_npc) is not None:
-                        self.say("%s -> NPC %s" % (kind, entry.to_npc))
-                        return ("npc", entry.to_npc)
-                    npc_zone = self.world.npc_zone(entry.to_npc)
-                    route = self._route_to_zone(npc_zone) if npc_zone is not None else None
-                    if route is not None:
-                        return route
-                    self._status = "waiting for target NPC zone or NPC load"
-            elif kind in ("BuildingQuest", "BuildingNewbieQuest"):
-                door = self.world.nearest_building_door(quest)
-                if door is not None:
-                    self.say("building task -> matching building")
-                    return ("building", door)
-                route = self._route_to_zone(quest.getLocation())
-                if route is not None:
-                    return route
-                self._status = "waiting for matching building in this street"
+        door = self.world.door_into_zone(zone)
+        if door is not None:
+            self.say("entering the building for zone %s" % zone)
+            return ("building", door)
+        return self._route_to_zone(zone)
+
+    def _go_to_kind(self, kind):
+        """HQ officer / tailor / Gag Shop clerk / any NPC: walk to a loaded one, else enter its building."""
+        npc = self.world.nearest_npc_of_kind(kind)
+        if npc is not None:
+            npc_id = getattr(npc, "npcId", None)
+            if npc_id is not None:
+                return ("npc", npc_id)
+        return self._enter_zone(self.world.special_npc_zone(kind))
+
+    def _go_to_turnin(self, to_npc):
+        kind = turnin.special_kind(to_npc)
+        if kind is not None:
+            return self._go_to_kind(kind)
+        if self.world.npc(to_npc) is not None:
+            return ("npc", to_npc)
+        return self._enter_zone(self.world.npc_zone(to_npc))
+
+    def _gag_goal(self, entry, quest):
+        w = self.world
+        try:
+            track, level = quest.getGagType()
+            need = quest.getNumGags()
+        except Exception:
+            self._block(entry.quest_id, "could not read the gag requirement")
+            return None
+        have = w.num_item(track, level)
+        if have >= need:
+            self._purchase = None
+            goal = self._go_to_turnin(entry.to_npc)
+            if goal is None:
+                self._status = "have the gags; waiting for the recipient"
             else:
-                try:
-                    from toontown.quest import Quests
-                    is_cog_task = isinstance(quest, Quests.CogQuest)
-                except Exception:
-                    is_cog_task = kind.startswith(("Cog", "Skelecog"))
-                special = ("VPQuest", "VPNewbieQuest", "CFOQuest", "CFONewbieQuest", "SupervisorQuest", "SupervisorNewbieQuest", "ForemanQuest", "ForemanNewbieQuest")
-                if is_cog_task and kind in special:
-                    self._status = "boss objective needs a boss-specific adapter: " + kind
-                elif is_cog_task:
-                    target = self.world.nearest_cog(quest)
-                    if target is not None:
-                        self.say("task target -> matching Cog")
-                        return ("object", target)
+                self.say("have the gags -> deliver")
+            return goal
+        if self._purchase is None or self._purchase.quest_id != entry.quest_id:
+            self._purchase = gags.PurchasePlan(entry.quest_id, track, level, need, clock=self.clock)
+        goal = self._go_to_kind("clerk")
+        if goal is None:
+            self._status = "need %d more gag(s): looking for the Gag Shop" % (need - have)
+        else:
+            self.say("missing %d gag(s) -> Gag Shop" % (need - have))
+        return goal
+
+    def _trolley_goal(self):
+        w = self.world
+        trolley = w.trolley()
+        if trolley is not None:
+            self.say("minigame task -> trolley")
+            return ("trolley", trolley)
+        route = self._route_to_zone(None)
+        if route is not None:
+            self._status = "roaming to find a trolley"
+            return route
+        self._status = "waiting for a trolley (go to a playground)"
+        return None
+
+    def _entry_goal(self, entry):
+        """The next goal for one active task, or None (with a status or a recorded reason) when it cannot be advanced now."""
+        w = self.world
+        if w.complete(entry) and entry.to_npc is not None:
+            goal = self._go_to_turnin(entry.to_npc)
+            if goal is not None:
+                self.say("task complete -> turn in")
+                return goal
+            self._status = "waiting for task turn-in NPC"
+            return None
+        quest = w.quest(entry.quest_id)
+        if quest is None:
+            return None
+        kind = quest.__class__.__name__
+        if kind in ("VisitQuest", "DeliverItemQuest", "TrackChoiceQuest"):
+            if entry.to_npc is None:
+                return None
+            goal = self._go_to_turnin(entry.to_npc)
+            if goal is None:
+                self._status = "waiting for target NPC zone or NPC load"
+            return goal
+        if kind in ("BuildingQuest", "BuildingNewbieQuest"):
+            door = w.nearest_building_door(quest)
+            if door is not None:
+                self.say("building task -> matching building")
+                return ("building", door)
+            route = self._route_to_zone(quest.getLocation())
+            if route is not None:
+                return route
+            self._status = "waiting for matching building in this street"
+            return None
+        if kind == "DeliverGagQuest":
+            return self._gag_goal(entry, quest)
+        if kind in ("TrolleyQuest", "MinigameNewbieQuest"):
+            return self._trolley_goal()
+        boss = ("VPQuest", "VPNewbieQuest", "CFOQuest", "CFONewbieQuest", "SupervisorQuest", "SupervisorNewbieQuest",
+                "ForemanQuest", "ForemanNewbieQuest", "RescueQuest", "RescueNewbieQuest")
+        try:
+            from toontown.quest import Quests
+            is_cog_task = isinstance(quest, Quests.CogQuest)
+        except Exception:
+            is_cog_task = kind.startswith(("Cog", "Skelecog")) or kind in boss
+        if is_cog_task and kind in boss:
+            self._block(entry.quest_id, "boss objectives are not automated (%s) - do this one by hand" % kind)
+            return None
+        if is_cog_task and kind != "BuildingQuest":
+            target = w.nearest_cog(quest)
+            if target is not None:
+                self.say("task target -> matching Cog")
+                return ("object", target)
+            route = self._route_to_zone(quest.getLocation())
+            if route is not None:
+                return route
+            self._status = "waiting for matching Cog in this street"
+            return None
+        if kind == "RecoverItemQuest":
+            try:
+                from toontown.quest import Quests
+                if quest.getHolder() == Quests.AnyFish:
+                    spot = w.nearest_fishing_spot(quest)
+                    if spot is not None:
+                        self.say("recovery task -> fishing spot")
+                        return ("fishspot", spot)
                     route = self._route_to_zone(quest.getLocation())
                     if route is not None:
                         return route
-                    self._status = "waiting for matching Cog in this street"
-                elif kind == "RecoverItemQuest":
-                    try:
-                        from toontown.quest import Quests
-                        if quest.getHolder() == Quests.AnyFish:
-                            spot = self.world.nearest_fishing_spot(quest)
-                            if spot is not None:
-                                self.say("recovery task -> fishing spot")
-                                return ("fishspot", spot)
-                            route = self._route_to_zone(quest.getLocation())
-                            if route is not None:
-                                return route
-                            self._status = "waiting for a fishing spot in this area"
-                        else:
-                            target = self.world.nearest_recovery_cog(quest)
-                            if target is not None:
-                                self.say("recovery task -> matching Cog")
-                                return ("object", target)
-                            route = self._route_to_zone(quest.getLocation())
-                            if route is not None:
-                                return route
-                            self._status = "waiting for matching recovery Cogs"
-                    except Exception:
-                        self._status = "recovery task adapter unavailable"
-                elif kind in ("DeliverGagQuest", "TrackChoiceQuest"):
-                    self._status = "task needs inventory or choice action"
-                else:
-                    self._status = "task type needs a dedicated adapter: " + kind
+                    self._status = "waiting for a fishing spot in this area"
+                    return None
+                target = w.nearest_recovery_cog(quest)
+                if target is not None:
+                    self.say("recovery task -> matching Cog")
+                    return ("object", target)
+                route = self._route_to_zone(quest.getLocation())
+                if route is not None:
+                    return route
+                self._status = "waiting for matching recovery Cogs"
+            except Exception:
+                self._status = "recovery task adapter unavailable"
+            return None
+        self._block(entry.quest_id, "task type not automated: " + kind)
+        return None
+
+    def _interior_exit(self):
+        w = self.world
+        if not w.in_toon_interior():
+            return None
+        if self._interior_since is None or self.clock() - self._interior_since < 4.0:
+            self._status = "inside a building"
+            return None
+        door = w.interior_exit_door()
+        if door is None:
+            return None
+        self.say("nothing left to do inside -> leaving the building")
+        return ("building", door)
+
+    def _quest_goal(self):
+        w = self.world
+        if w.in_dynamic_zone():
+            self._status = "inside an interior; waiting for the current activity to finish"
+            return None
+        all_entries = quest_view.parse(w.raw_quests())
+        entries = all_entries if self.auto_quests else []
+        if self.selected_quest_id is not None and self.auto_quests:
+            entries = [e for e in entries if e.quest_id == self.selected_quest_id]
+            if not entries:
+                self.selected_quest_id = None
+                self.say("Selected task is no longer active; returning to automatic task order")
+                entries = all_entries
+        active = {e.quest_id for e in all_entries}
+        for gone in [q for q in self._blocked if q not in active]:
+            del self._blocked[gone]
+        for entry in entries:
+            if entry.quest_id in self._blocked:
+                continue
+            goal = self._entry_goal(entry)
+            if goal is not None:
+                return goal
+        if (self.auto_quests and self.selected_quest_id is None and len(all_entries) < w.quest_carry_limit()
+                and self._pickup.can_try(len(all_entries))):
+            goal = self._go_to_kind("hq")
+            if goal is not None:
+                self._pickup.started(len(all_entries))
+                self.say("asking an HQ officer for tasks")
+                return goal
         if self.auto_cog_grind:
-            target = self.world.nearest_cog(None)
+            target = w.nearest_cog(None)
             if target is not None:
                 self.say("Cog grind -> nearest live Cog")
                 return ("object", target)
@@ -297,7 +493,7 @@ class Agent:
                 self._status = "roaming to find Cogs"
                 return route
             self._status = "waiting for a live Cog in this area"
-        return None
+        return self._interior_exit()
 
     def _target_pos(self):
         g = self.goal
@@ -305,7 +501,7 @@ class Agent:
             return None
         if g[0] == "point":
             return (g[1], g[2], g[3])
-        if g[0] == "object":
+        if g[0] in ("object", "trolley"):
             try:
                 return self.world.obj_pos(g[1])
             except Exception:
@@ -328,82 +524,139 @@ class Agent:
         npc = self.world.npc(g[1])
         return self.world.obj_pos(npc) if npc is not None else None
 
+    def _arrive_radius(self):
+        """How close counts as 'there'. Solid things (NPCs, doors, Cogs, the trolley) keep the toon a little short of their centre."""
+        return {"npc": 3.0, "building": 2.8, "trolley": 3.5, "fishspot": 2.5, "tunnel": 3.0, "object": 3.0, "point": 1.5}.get(self.goal[0] if self.goal else "", 2.0)
+
+    def _arrive(self):
+        self._release()
+        arrived_goal = self.goal
+        self._release()
+        arrived_goal = self.goal
+        if arrived_goal and arrived_goal[0] == "npc":
+            if self.world.interact_npc(arrived_goal[1]):
+                self.say("interacting with NPC %s" % arrived_goal[1])
+                self._status = "NPC interaction"
+            else:
+                self.say("NPC %s is not ready to interact" % arrived_goal[1])
+                self._status = "waiting for NPC"
+        elif arrived_goal and arrived_goal[0] == "building":
+            if self.world.enter_building(arrived_goal[1]):
+                self.say("entering matching building")
+                self._status = "entering building"
+            else:
+                self.say("building door is not ready")
+                self._status = "waiting for building door"
+        elif arrived_goal and arrived_goal[0] == "trolley":
+            if self.world.board_trolley(arrived_goal[1]):
+                self.say("boarding the trolley")
+                self._status = "boarding the trolley"
+                self._wait.reset()
+            else:
+                self.say("trolley is not ready")
+                self._status = "waiting for the trolley"
+        elif arrived_goal and arrived_goal[0] == "fishspot":
+            if self.world.enter_fishing(arrived_goal[1]):
+                self.say("entering fishing spot")
+                self._status = "entering fishing spot"
+            else:
+                self.say("fishing spot is not ready")
+                self._status = "waiting for fishing spot"
+        elif arrived_goal and arrived_goal[0] == "tunnel":
+            if self.world.enter_tunnel(arrived_goal[2]):
+                self.say("using tunnel toward zone %s" % arrived_goal[3])
+                self._status = "changing zone"
+            else:
+                self.say("tunnel is not ready")
+                self._status = "waiting for tunnel"
+        else:
+            self.say("arrived (%s)" % (arrived_goal,))
+            self._status = "arrived"
+        self.goal = None
+        self._nav.reset()
+
+    def _goal_key(self, goal):
+        kind = goal[0]
+        if kind in ("object", "building", "trolley", "fishspot"):
+            return (kind, id(goal[1]))
+        if kind == "npc":
+            return ("npc", goal[1])
+        if kind == "tunnel":
+            return ("tunnel", goal[3] if len(goal) > 3 else None)
+        return (kind,) + tuple(goal[1:])
+
+    def _is_ignored(self, key):
+        return self._ignored.get(key, 0.0) > self.clock()
+
+    def _prune_ignored(self):
+        now = self.clock()
+        for k in [k for k, t in self._ignored.items() if t <= now]:
+            del self._ignored[k]
+
+    def _ignored_ids(self):
+        return frozenset(k[1] for k in self._ignored if k[0] in ("object", "building", "trolley", "fishspot"))
+
+    def _abandon(self, reason):
+        now = self.clock()
+        goal = self.goal
+        if goal is not None:
+            self._ignored[self._goal_key(goal)] = now + 120.0
+        self.say("giving up on %s: %s" % (goal[0] if goal else "goal", reason))
+        self._abandons = [t for t in self._abandons if now - t < 240.0] + [now]
+        self.goal = None
+        self._release()
+        self._nav.reset()
+        if len(self._abandons) >= 4:
+            self.pause("could not reach 4 targets in a row (%s) - please take over" % reason)
+
     def _walk(self, target):
         w, now = self.world, self.clock()
+        radius = self._arrive_radius()
         rx, ry = w.rel(*target)
-        s = geometry.steer(rx, ry)
-        if s["arrived"]:
-            self._release()
-            arrived_goal = self.goal
-            if arrived_goal and arrived_goal[0] == "npc":
-                if self.world.interact_npc(arrived_goal[1]):
-                    self.say("interacting with NPC %s" % arrived_goal[1])
-                    self._status = "NPC interaction"
-                else:
-                    self.say("NPC %s is not ready to interact" % arrived_goal[1])
-                    self._status = "waiting for NPC"
-            elif arrived_goal and arrived_goal[0] == "building":
-                if self.world.enter_building(arrived_goal[1]):
-                    self.say("entering matching building")
-                    self._status = "entering building"
-                else:
-                    self.say("building door is not ready")
-                    self._status = "waiting for building door"
-            elif arrived_goal and arrived_goal[0] == "fishspot":
-                if self.world.enter_fishing(arrived_goal[1]):
-                    self.say("entering fishing spot")
-                    self._status = "entering fishing spot"
-                else:
-                    self.say("fishing spot is not ready")
-                    self._status = "waiting for fishing spot"
-            elif arrived_goal and arrived_goal[0] == "tunnel":
-                if self.world.enter_tunnel(arrived_goal[2]):
-                    self.say("using tunnel toward zone %s" % arrived_goal[3])
-                    self._status = "changing zone"
-                else:
-                    self.say("tunnel is not ready")
-                    self._status = "waiting for tunnel"
-            else:
-                self.say("arrived (%s)" % (arrived_goal,))
-                self._status = "arrived"
-            self.goal = None
+        dist = math.hypot(rx, ry)
+        if dist <= radius:
+            self._arrive()
             return
-        if now < self._recover_until:
-            self._hold("forward", True)
-            self._hold("turnRight", True)
-            self._hold("turnLeft", False)
-            self._status = "unsticking"
-            return
-        self._hold("turnLeft", s["left"])
-        self._hold("turnRight", s["right"])
-        self._hold("forward", s["forward"])
-        self._status = "walking %.0fm" % s["dist"]
-        if self.stuck.update(w.pos(), s["forward"]):
-            self._recoveries += 1
-            self.stuck.reset()
-            self._recover_until = now + 0.8
-            self.say("stuck, recovery %d" % self._recoveries)
-            if self._recoveries >= 4:
-                self.pause("stuck near %.0f,%.0f - please take over" % w.pos()[:2])
+        # probe and decide ~10 times a second (the game runs Python in a browser); hold the last decision in between
+        if self._nav_act is None or now - self._nav_t >= 0.1:
+            probe = getattr(w, "probe_free", None)
+            free = probe(nav.OFFSETS, nav.LOOK) if probe else None
+            act = self._nav.decide((target[0], target[1]), w.pos(), w.heading(), free)
+            self._nav_t, self._nav_act = now, act
+            if act.event:
+                self.say("nav: %s at %.0f,%.0f (%s)" % (act.event, w.pos()[0], w.pos()[1], self.goal[0]))
+            if act.give_up:
+                if dist <= radius * 2.5:
+                    self._arrive()           # solid NPCs/doors can stop the toon a little short; try the interaction from here
+                else:
+                    self._abandon(act.event or "unreachable")
+                return
+        act = self._nav_act
+        self._hold("turnLeft", act.left)
+        self._hold("turnRight", act.right)
+        self._hold("forward", act.forward)
+        self._hold("reverse", act.reverse)
+        self._status = "%s %.0fm" % (act.status or "walking", dist)
 
     # ---- battle ----
     def _battle_tick(self):
         w = self.world
         tb, st = w.town_battle(), w.battle_state()
-        if tb is None or st is None or st == self._battle_seen:
+        if tb is None or st is None or st == self._battle_seen or self.clock() < self._battle_retry_at:
             return
-        self._battle_seen = st
         try:
             if st == "Attack":
                 hp, mx = w.hp()
                 if mx and hp / float(mx) < self.low_hp_frac:
                     self.say("low hp - running")
                     getattr(tb, "_TownBattle__handleAttackPanelDone")({"mode": "Run"})
+                    self._battle_seen = st
                     return
                 pick = battle_choice.pick_attack(w.num_item)
                 if pick is None:
                     self.say("no gags - passing")
                     getattr(tb, "_TownBattle__handleAttackPanelDone")({"mode": "Pass"})
+                    self._battle_seen = st
                     return
                 self.say("attack track %d level %d" % pick)
                 getattr(tb, "_TownBattle__handleAttackPanelDone")({"mode": "Inventory", "track": pick[0], "level": pick[1]})
@@ -412,5 +665,7 @@ class Agent:
                 getattr(tb, "_TownBattle__handleChooseCogPanelDone")({"mode": "Avatar", "avatar": idx})
             elif st == "Run":
                 getattr(tb, "_TownBattle__handleRunPanelDone")(1)  # DGG.DIALOG_OK
+            self._battle_seen = st
         except Exception as e:
+            self._battle_retry_at = self.clock() + 0.5      # try again shortly instead of hammering the handler every frame
             self.say("battle step failed: %r" % (e,))

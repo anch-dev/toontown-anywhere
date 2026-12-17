@@ -5,7 +5,36 @@
   const ICONS = window.TTA_ICONS || {};
   const DEFAULT = { name: 'Toontown: Anywhere', host: 'toontown.puffsco.com' };
   const LS = (() => { try { return window.localStorage; } catch (e) { return { getItem() { return null; }, setItem() {}, removeItem() {} }; } })();
+  // iOS WKURLSchemeHandler proxies resource requests through the app's own origin.
+  // This avoids WebKit CORS restrictions while keeping the selected server authoritative.
+  const NATIVE_RESOURCE_PROXY = location.protocol === 'tta-local:' && !!((window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ttaLog) || window.TTA_NATIVE_RESOURCE_PROXY);
+  if (NATIVE_RESOURCE_PROXY) {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+      const raw = typeof input === 'string' ? input : (input && input.url) || '';
+      if (typeof raw === 'string' && raw.indexOf((location.protocol + '//' + location.host) + '/__resource/') === 0) {
+        let remote = LS.getItem('tta_srv_mode') === 'custom' ? (LS.getItem('tta_srv_res') || '') : String(window.TTA_RESOURCE_SERVER || '');
+        remote = remote.trim().replace(/\/+$/, '');
+        if (remote && !/^https?:\/\//i.test(remote)) remote = 'https://' + remote;
+        const headers = new Headers((init && init.headers) || (input instanceof Request ? input.headers : undefined));
+        headers.set('X-TTA-Resource-Base', remote);
+        init = Object.assign({}, init || {}, { headers });
+      }
+      return nativeFetch(input, init);
+    };
+  }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Native/desktop bundles are served locally; game assets and the WebSocket use the selected game server.
+  try {
+    const resource = new URLSearchParams(location.search).get('resource');
+    if (resource) {
+      const u = new URL(resource);
+      if (u.protocol === 'https:' || u.protocol === 'http:') {
+        window.TTA_RESOURCE_SERVER = u.origin;
+        window.TTA_WS = (u.protocol === 'https:' ? 'wss://' : 'ws://') + u.host + '/ws';
+      }
+    }
+  } catch (e) {}
   // settings and saved sign-ins were kept under another prefix before: copy them to the current names once, so nobody starts over
   // (the old copies stay where they are, so an older page still finds them)
   try {
@@ -50,7 +79,8 @@
     get res() { return LS.getItem('tta_srv_res') || ''; },
     get game() { return LS.getItem('tta_srv_game') || ''; },
     get isDefault() { return this.mode !== 'custom'; },
-    get base() { return this.isDefault ? '' : this.res.replace(/\/+$/, ''); },
+    get remoteBase() { return this.isDefault ? String(window.TTA_RESOURCE_SERVER || '') : this.res.replace(/\/+$/, ''); },
+    get base() { return NATIVE_RESOURCE_PROXY ? ((location.protocol + '//' + location.host) + '/__resource') : this.remoteBase; },
     get ws() {
       if (this.isDefault) return T.wsUrl;
       const g = this.game;
@@ -81,6 +111,10 @@
   let dn = 0;
   // Test sessions: open the page with ?log=1 (kept for the rest of the visit) and everything the game prints, plus any page error or crash
   // message, is sent to the server's /__log, where it is saved with the time and this device's address.
+  // The bundled iOS client has a native log bridge. Always forward bounded startup
+  // checkpoints there, even when full verbose logging (?log=1) is disabled.
+  const NATIVE_DIAGNOSTICS = location.protocol === 'tta-local:' &&
+    !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ttaLog);
   let LOGGING = location.port === '8001' || location.port === '8002';
   try {
     if (/[?&]log=1/.test(location.search)) sessionStorage.setItem('tta.log', '1');
@@ -105,13 +139,31 @@
     try { navigator.sendBeacon('/__log', m); } catch (e) {}
   }
   function plog(m) {
-    if (LOGGING) { try { navigator.sendBeacon('/__log', m); } catch (e) {} return; }
+    // Always capture startup-stage checkpoints and fatal JS errors in the bundled iOS
+    // client. Full console/Python/performance logging remains opt-in with ?log=1.
+    const nativeStartupLine = NATIVE_DIAGNOSTICS &&
+      /^(JS\| (startup |page error|unhandled rejection)|PY\| \[bot\] )/.test(String(m));
+    if (LOGGING || nativeStartupLine) {
+      // On iOS, sendBeacon('/__log') is not a real route in the local scheme handler.
+      // Use the native WKScriptMessageHandler so diagnostics reach the shareable log.
+      try {
+        const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ttaLog;
+        if (bridge) bridge.postMessage(String(m).slice(0, 1200));
+        else navigator.sendBeacon('/__log', m);
+      } catch (e) {}
+      return;
+    }
     if (m.indexOf('JS| env') !== 0) { quietLog(m); return; }
     // the real site: only the screen-fact lines, a few per visit, as a plain request the web server's log records
     if (m.indexOf('JS| env') !== 0 || dn >= 40) return;
     dn++; try { new Image().src = '/__d?' + encodeURIComponent(m) + '&r=' + Date.now(); } catch (e) {}
   }
   T.plog = plog;
+  // the bot menu's "share diagnostic log" button calls this (iOS app only; elsewhere the function does not exist and the button is hidden)
+  if (NATIVE_DIAGNOSTICS) window.ttaShareLog = function () {
+    try { window.webkit.messageHandlers.ttaShare.postMessage('share'); return true; } catch (e) { return false; }
+  };
+  plog('JS| resource route protocol=' + location.protocol + ' nativeProxy=' + NATIVE_RESOURCE_PROXY + ' server=' + (function(){try{return new URL(prefs.base).host;}catch(e){return 'unconfigured';}})());
   {
     addEventListener('error', (e) => plog('JS| page error: ' + e.message + ' @ ' + (e.filename || '') + ':' + (e.lineno || '')));
     addEventListener('unhandledrejection', (e) => plog('JS| unhandled rejection: ' + (e.reason && (e.reason.stack || e.reason.message) || e.reason)));
@@ -232,10 +284,32 @@
   });
   async function loadArt() {
     try {
-      if (typeof caches === 'undefined') {                       // not a secure page: no Cache API, just fetch the two pictures
+      // The app's tta-local origin cannot read arbitrary remote responses unless the game server
+      // explicitly grants CORS to that custom origin. Images do not need that permission when
+      // displayed as image elements, so load the optional artwork directly in the native client.
+      if (location.protocol === 'tta-local:') {
+        if (!prefs.remoteBase) return; // keep the built-in gradient/title if no resource server was configured
+        bgImg.onload = () => {
+          bgImg.style.display = '';
+          bg.querySelectorAll('.dot').forEach((d) => { d.style.display = 'none'; });
+          haveArt = true;
+          relayout();
+        };
+        bgImg.onerror = () => { bgImg.style.display = 'none'; };
+        logo.onload = () => {
+          logo.style.display = '';
+          title.style.display = 'none';
+          relayout();
+        };
+        logo.onerror = () => { logo.style.display = 'none'; title.style.display = ''; };
+        bgImg.src = prefs.remoteBase + '/_ui/sky.jpg';
+        logo.src = prefs.remoteBase + '/_ui/logo.png';
+        return;
+      }
+      if (typeof caches === 'undefined') {                       // not a secure page: just fetch the two pictures
         const urls = await Promise.all([prefs.base + '/_ui/sky.jpg', prefs.base + '/_ui/logo.png'].map(async (u) => {
           const r = await fetch(u, { cache: 'no-store' }); return r.ok ? URL.createObjectURL(await r.blob()) : null; }));
-        if (urls[0]) {          // the logo is optional: the sky alone is enough
+        if (urls[0]) {
           bgImg.src = urls[0]; if (urls[1]) logo.src = urls[1];
           await Promise.all([bgImg.decode().catch(() => {}), logo.decode().catch(() => {})]);
           bgImg.style.display = ''; if (urls[1]) { logo.style.display = ''; title.style.display = 'none'; }
@@ -246,7 +320,6 @@
       }
       const cache = await caches.open('ttr-art-v1');
       const get = async (url) => {
-        // ask the server first: a picture it no longer has (404) is dropped from the saved copy; the saved copy is only for when we are offline
         let status = 0, r = null;
         try {
           const n = await fetch(url + '?t=' + Date.now(), { cache: 'no-store' });
@@ -463,7 +536,7 @@
     async function fill(min) {
       while (len - pos < min) {
         const r = await reader.read();
-        if (r.done) return false;
+        if (r.done) { plog('JS| startup unzip-stream-eof bytes=' + shifted + ' buffered=' + (len - pos)); return false; }
         const v = r.value;
         onBytes(v.length);
         if (tap) tap(v);
@@ -490,7 +563,8 @@
       if (!name.endsWith('/')) onEntry(name, buf.subarray(pos, pos + csize), shifted + pos);
       pos += csize;
     }
-    try { await reader.cancel(); } catch (e) { /* ignore */ }
+    plog('JS| startup unzip-parser-finished shifted=' + shifted + ' buffered=' + (len - pos));
+    try { await reader.cancel(); plog('JS| startup unzip-reader-cancelled'); } catch (e) { plog('JS| startup unzip-reader-cancel-error ' + e); }
   }
   async function downloadAll() {
     const bootAt = Number.isFinite(T.bootStart) ? T.bootStart : performance.now();
@@ -507,13 +581,17 @@
     setStatus('Checking game files...', '', 0);
     const base = prefs.base;
     const manifestAt = performance.now();
-    const packs = await (await fetch(base + '/packs.json?t=' + Date.now(), { cache: 'no-store' })).json();
+    const manifestResponse = await fetch(base + '/packs.json?t=' + Date.now(), { cache: 'no-store' });
+    plog('JS| startup manifest-response status=' + manifestResponse.status + ' contentLength=' + (manifestResponse.headers.get('content-length') || 'unknown'));
+    const packs = await manifestResponse.json();
     const total = packs.reduce((a, p) => a + p[1], 0);
-    plog('JS| startup manifest ms=' + Math.round(performance.now() - manifestAt) + ' packs=' + packs.length + ' zipMB=' + Math.round(total / 1e6));
+    plog('JS| startup manifest ms=' + Math.round(performance.now() - manifestAt) + ' packs=' + packs.length + ' zipMB=' + Math.round(total / 1e6) + ' first=' + (packs[0] ? packs[0][0] + ':' + packs[0][1] : 'none'));
     let got = 0, done = 0;
     const cachePrepAt = performance.now();
     let cache = null;
-    try { if (typeof caches !== 'undefined' && !/nocache/.test(location.search)) cache = await caches.open('ttr-packs-v1'); } catch (e) { cache = null; }
+    plog('JS| startup cache-open begin cacheAPI=' + (typeof caches !== 'undefined'));
+    try { if (location.protocol !== 'tta-local:' && typeof caches !== 'undefined' && !/nocache/.test(location.search)) cache = await caches.open('ttr-packs-v1'); else if (location.protocol === 'tta-local:') plog('JS| startup cache-api disabled for custom scheme; using IndexedDB'); } catch (e) { cache = null; plog('JS| startup cache-open failed ' + e); }
+    plog('JS| startup cache-open end store=' + (cache ? 'cache-api' : 'indexeddb') + ' ms=' + Math.round(performance.now() - cachePrepAt));
     store.cache = cache;
     if (LOWMEM && !cache) {            // low-memory mode needs the browser to keep the packs: check that it does
       try { await idb.put('tta-probe', new Blob(['x'])); const pb = await idb.get('tta-probe'); await idb.del('tta-probe'); if (!pb) throw new Error('not kept'); }
@@ -534,6 +612,7 @@
       const packAt = performance.now();
       const url = base + '/_packs/' + name + '.zip';
       const key = url + '?s=' + size;
+      plog('JS| startup pack-begin name=' + name + ' expectedBytes=' + size + ' index=' + done + '/' + packs.length);
       let body, putP = null, chunks = null, fresh = false;
       let resp = cache ? await cache.match(key) : null;
       if (cache && !resp && name !== '_code') {            // copy saved by an older page version (its address had no size in it): keep it, so game art is not downloaded twice
@@ -546,28 +625,54 @@
       else if (!resp) {
         fromNet = true; fresh = true;
         resp = await fetch(key, { cache: 'no-store' });
+        plog('JS| startup pack-response name=' + name + ' status=' + resp.status + ' contentLength=' + (resp.headers.get('content-length') || 'unknown') + ' contentType=' + (resp.headers.get('content-type') || 'unknown'));
         if (!resp.ok) throw new Error('could not download ' + name + ' (' + resp.status + ')');
         if (cache) {
           const [x, y] = resp.body.tee();
           body = x;
-          putP = cache.put(key, new Response(y, { headers: { 'content-type': 'application/zip' } })).catch(() => {});
+          putP = cache.put(key, new Response(y, { headers: { 'content-type': 'application/zip' } })).then(() => true).catch((e) => { plog('JS| startup cache-save failed name=' + name + ' error=' + e); return false; });
         } else { body = resp.body; chunks = []; }
       } else body = resp.body;
       const source = fresh ? 'network' : (blob ? 'indexeddb' : 'cache-api');
-      await streamUnzip(body, (n) => { got += n; upd(fromNet); }, (path, data, off) => {
+      let packBytes = 0, packEntries = 0, lastProgressLog = 0;
+      plog('JS| startup unpack-begin name=' + name + ' source=' + source);
+      await streamUnzip(body, (n) => {
+        got += n; packBytes += n; upd(fromNet);
+        if (packBytes - lastProgressLog >= 1024 * 1024) {
+          lastProgressLog = packBytes;
+          plog('JS| startup unpack-progress name=' + name + ' bytes=' + packBytes + '/' + size + ' entries=' + packEntries + ' filesMB=' + mbs(MEM.fsBytes));
+        }
+      }, (path, data, off) => {
+        packEntries++;
+        if (packEntries === 1 || packEntries % 250 === 0) plog('JS| startup unpack-entry name=' + name + ' entries=' + packEntries + ' last=' + path);
         const dest = path.startsWith('_code/') ? ASSETS + path.slice(6) : ASSETS + 'resources/' + path;
-        if (LOWMEM && data.length > LAZY_MIN && /\/audio\/[^]*\.ogg$/.test(path) && !path.startsWith('_code/')) {
+        const traceLarge = data.length >= 512 * 1024;
+        if (traceLarge) plog('JS| startup unpack-large-entry-begin name=' + name + ' path=' + path + ' bytes=' + data.length + ' entries=' + packEntries);
+        if (LOWMEM && data.length > LAZY_MIN && path.includes('/audio/') && path.endsWith('.ogg') && !path.startsWith('_code/')) {
           lazy.set(dest, { key, off, size: data.length });
           let stub = data.slice();
           if (data.length > STUB_HEAD + STUB_TAIL) { stub = new Uint8Array(STUB_HEAD + STUB_TAIL); stub.set(data.subarray(0, STUB_HEAD), 0); stub.set(data.subarray(data.length - STUB_TAIL), STUB_HEAD); }
           fsWrite(dest, stub);
           MEM.stubs++; MEM.savedBytes += data.length - stub.length;
+          if (traceLarge) plog('JS| startup unpack-large-entry-end name=' + name + ' path=' + path + ' mode=audio-stub fsBytes=' + MEM.fsBytes);
           return;
         }
-        if (LAZYFS && !path.startsWith('_code/') && data.length >= LZ_MIN) { fsLazy(dest, key, off, data.length); return; }
+        if (LAZYFS && !path.startsWith('_code/') && data.length >= LZ_MIN) {
+          fsLazy(dest, key, off, data.length);
+          if (traceLarge) plog('JS| startup unpack-large-entry-end name=' + name + ' path=' + path + ' mode=lazy fsBytes=' + MEM.fsBytes);
+          return;
+        }
         fsWrite(dest, data.slice());
+        if (traceLarge) plog('JS| startup unpack-large-entry-end name=' + name + ' path=' + path + ' mode=write fsBytes=' + MEM.fsBytes);
       }, chunks ? (v) => chunks.push(v) : null);
-      if (putP) await putP;
+      plog('JS| startup unpack-stream-returned name=' + name + ' bytes=' + packBytes + ' entries=' + packEntries + ' fsBytes=' + MEM.fsBytes);
+      plog('JS| startup unpack-end name=' + name + ' bytes=' + packBytes + '/' + size + ' entries=' + packEntries + ' elapsedMs=' + Math.round(performance.now() - packAt));
+      if (putP) {
+        // Cache persistence is useful for later launches and lazy audio, but it must never hold the game
+        // at the end of a completed extraction forever (WKWebView Cache API can leave put() pending).
+        const saved = await Promise.race([putP, sleep(10000).then(() => false)]);
+        if (!saved) plog('JS| startup cache-save delayed name=' + name + ' continuing without waiting');
+      }
       if (chunks) { try { await idb.put(key, new Blob(chunks, { type: 'application/zip' })); } catch (e) { console.warn('could not save ' + name, e); } chunks = null; }
       done++; upd(fromNet);
       plog('JS| mem pack ' + name + ' loaded (' + mb(size) + ' MB, ' + (fresh ? 'downloaded' : 'from the saved copy') + '); game files in memory so far ' + mbs(MEM.fsBytes) + ' MB, ' + MEM.stubs + ' music stubs');
@@ -915,10 +1020,10 @@
     login.style.display = 'none'; cardClose(); showLoad(true);
     setStatus('Starting Toontown...', '', null); bar.style.display = 'none'; spin.style.display = '';
     T.wsUrl = prefs.ws;
-    if (prefs.isDefault && T.wsUrl.indexOf('//' + location.host + '/') >= 0 && await directProbe) T.wsUrl = DIRECT_WS;      // (a ?ws= choice, or a custom server, is left as it is)
+    if (prefs.isDefault && T.wsUrl === 'wss://toontown.puffsco.com/ws' && await directProbe) T.wsUrl = DIRECT_WS;      // (a ?ws= choice, or a custom server, is left as it is)
     try {            // the server's game settings (gameconfig.json); no file, or no answer in 3 seconds, means the game's own defaults
       const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 3000);
-      const r = await fetch('/gameconfig.json?t=' + Date.now(), { cache: 'no-store', signal: ctl.signal });
+      const r = await fetch(prefs.base + '/gameconfig.json?t=' + Date.now(), { cache: 'no-store', signal: ctl.signal });
       clearTimeout(timer);
       if (r.ok) T.gameConfig = await r.text();
     } catch (e) { }
@@ -1537,7 +1642,8 @@
     actTarget = {}; GAME_KEYS.forEach(([id, , code]) => { actTarget[id] = code; });
   }
   applyKeySpec();
-  (async () => {            // the newest spec from the server, if it can be reached (the embedded copy is used until then and if it cannot)
+  (async () => {            // native app builds use the exact shared spec embedded at build time; no remote fetch/CORS dependency
+    if (location.protocol === 'tta-local:') return;
     try {
       const r = await fetch(prefs.base + '/_ui/settings-spec.json', { cache: 'no-cache' });
       if (!r.ok) return;

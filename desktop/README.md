@@ -1,8 +1,8 @@
 # Toontown: Anywhere for Windows and Linux
 
-The app is the website's own WASM build in a full-screen-capable window (Electron). It opens `<server>/play/?install=0`; the page downloads and
-caches the game files itself, exactly as it does in a browser or as a Home Screen app, so **a fix to the website is a fix to this app**. Nothing
-about the game lives here: no Python, no Panda3D, no game files.
+The app loads a locally bundled Pygbag/WASM client from `client/` through the `tta-local://` scheme. The game runtime and `anywhere_agent`
+automation modules ship inside the desktop package; the selected server is used for login, game-code/resource packs and the live WebSocket only.
+The bot menu and automation implementation are not downloaded from the server.
 
 ## What the app does itself
 
@@ -15,14 +15,15 @@ about the game lives here: no Python, no Panda3D, no game files.
 - Windows: `TTAnywhere.exe --uninstall [--silent]` removes the app (Setup registers it in Windows' app list). On the first start over the older
   Python-based app it removes that program's leftover files (`_internal`, the old `game` download folder).
 
-Switches: `--server URL` (or environment `TTA_SERVER`) opens another server, for example the test instance; `--selftest` (CI) loads the page,
+Switches: `--server URL` (or environment `TTA_SERVER`) selects another game/resource server, for example the test instance; `--selftest` (CI) loads the local client,
 writes the result to the file named in `TTA_SELFTEST_OUT` and quits.
 
 ## Files
 
 | File | Job |
 |---|---|
-| `main.js` | The window and everything above. |
+| `main.js` | The window, local `tta-local://` protocol and game-server selection. |
+| `client/` | Built Pygbag runtime, game page shell and locally bundled bot engine. |
 | `updater.js`, `updatekey.js` | The signed self-update. |
 | `uninstall.js` | Windows uninstall. |
 | `installer.py` | The Windows setup program (tkinter, built with PyInstaller by `tools/build_installer.py`): installs the app zip for the current user into `%LOCALAPPDATA%\Programs\TTAnywhere`, adds shortcuts and the app-list entry. |
@@ -34,6 +35,10 @@ writes the result to the file named in `TTA_SELFTEST_OUT` and quits.
 ## Run and build it
 
 ```
+python -m pip install pygbag==0.9.3 pytz
+pygbag --build web/game
+python web/patch_web.py auto https://toontown.puffsco.com
+mkdir -p desktop/client && cp -R web/game/build/web/. desktop/client/
 cd desktop
 npm install
 npm start                          # runs it from source; add -- --server http://192.168.40.134:7381 for the test instance

@@ -2,8 +2,8 @@
 
 Every installer and every update is published as a **GitHub release** of this repository (`lPuffyy/toontown-anywhere`). One tag, `vX.Y.Z`,
 is one release, and every platform's files for that version are attached to it. Nothing is hosted anywhere else, and the apps find their
-updates on GitHub too. Every app is the website's own game in a full-screen window, so most changes never need a release at all: they go out with
-the website.
+updates on GitHub too. Every app bundles its own Pygbag/WASM runtime and bot engine in a full-screen window. Game resource packs and live game traffic still come from
+the selected game server.
 
 ## How a player gets and updates the app
 
@@ -14,7 +14,7 @@ the website.
 | **iPhone / iPad** | Add the SideStore / AltStore source `https://github.com/lPuffyy/toontown-anywhere/releases/latest/download/altstore.json` | The source file lists the newest `.ipa`, so SideStore offers each update. |
 | **Android** (APK builds by hand for now) | `TTAnywhere.apk` from a release, or add the repo to Obtainium | Obtainium follows GitHub releases. The APK is signed with one Android key that must never change. |
 
-The game's own code and files (the packs) are **not** part of these releases: they update from the game server's `packs.json`.
+The Pygbag runtime, app shell and bot engine are bundled in each release. The Toontown code/resource packs listed in `packs.json` remain server-provided and are cached by the client.
 
 ## Making a release (every platform from one tag)
 

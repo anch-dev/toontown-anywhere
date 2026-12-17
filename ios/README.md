@@ -1,11 +1,11 @@
 # Toontown: Anywhere for iPhone and iPad
 
-The app is the website's own WASM build in a full-screen WKWebView (`webwrap/main.m`). It opens `<server>/play/?install=0` and the page downloads
-and caches the game files itself, exactly as the Home Screen app does, so a fix to the website is a fix to the app. There is no Python, no Panda3D
-and no game file inside it.
+The app bundles the Pygbag/WASM runtime and `anywhere_agent` bot modules in `Client/`, served locally through the `tta-local` WKWebView scheme.
+The app no longer downloads its game page or bot implementation from the selected server. The selected server still provides the normal Toontown
+code/resource packs, authentication and live game WebSocket.
 
-- **Build:** `.github/workflows/ios-app.yml` (called by the release workflow, or run by hand for a trial). `webwrap/assemble.sh` compiles `main.m` with
-  `xcrun clang` and packs the IPA; the runner label `xcode-27` builds against the real iOS 27 SDK (full-display mode on the iPhone Duo).
+- **Build:** `.github/workflows/ios-app.yml` builds `web/game` with Pygbag, patches the local page with the selected resource-server endpoint, and calls
+  `webwrap/assemble.sh`; that script embeds `web/game/build/web` in the IPA and compiles `main.m` with `xcrun clang`; the runner label `xcode-27` builds against the real iOS 27 SDK (full-display mode on the iPhone Duo).
 - **Ship:** SideStore / AltStore only, never the App Store. The release carries `altstore.json`, written by `panda_ios/make_source.py`; players add
   `https://github.com/lPuffyy/toontown-anywhere/releases/latest/download/altstore.json` once.
 - **Screens:** landscape only, status bar and home indicator hidden, edge gestures deferred on every edge. On a two-screen phone (iPhone Duo) the

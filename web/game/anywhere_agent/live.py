@@ -22,6 +22,75 @@ def _g(obj, name, default=None):
 
 
 class World:
+    exclude_ids = frozenset()   # id() of targets the agent has given up on for now (set by the agent before it asks for a target)
+    ignore_mouse = False        # true while the bot menu is open: taps on its buttons must not count as "a human grabbed the controls"
+    _probe_state = None
+    _probe_failed = False
+
+    def _pick(self, choices):
+        """Nearest (distance, object) pair that is not on the agent's ignore list."""
+        live = [c for c in choices if id(c[1]) not in self.exclude_ids]
+        return min(live, key=lambda pair: pair[0])[1] if live else None
+
+    def heading(self):
+        return float(self.av.getH(builtins.render))
+
+    def probe_free(self, offsets, look):
+        """How far the toon can walk before hitting a wall, for each heading offset (degrees, +left); None when probing is unavailable.
+        Casts short collision segments (body width: centre plus both sides for the forward arc) against the game's wall mask."""
+        if self._probe_failed:
+            return None
+        try:
+            from panda3d.core import BitMask32, CollisionHandlerQueue, CollisionNode, CollisionSegment, CollisionTraverser, Point3
+            try:
+                from otp.otpbase import OTPGlobals
+                wall = OTPGlobals.WallBitmask
+            except Exception:
+                wall = BitMask32(1)
+            st = World._probe_state
+            if st is None:
+                trav, queue, node = CollisionTraverser("ttbot-probe"), CollisionHandlerQueue(), CollisionNode("ttbot-probe")
+                node.setFromCollideMask(wall)
+                node.setIntoCollideMask(BitMask32.allOff())
+                segs = []
+                for off in offsets:
+                    for lat in ((0.0, 0.6, -0.6) if -65 <= off <= 65 else (0.0,)):
+                        seg = CollisionSegment()
+                        node.addSolid(seg)
+                        segs.append((off, lat, seg))
+                np_ = builtins.render.attachNewNode(node)
+                trav.addCollider(np_, queue)
+                st = World._probe_state = (trav, queue, np_, segs)
+            trav, queue, _np, segs = st
+            import math as _m
+            ax, ay, az = self.pos()
+            h = self.heading()
+            keys = {}
+            for off, lat, seg in segs:
+                a = _m.radians(h + off)
+                dx, dy = -_m.sin(a), _m.cos(a)
+                sx, sy = ax - dy * lat, ay + dx * lat
+                seg.setPointA(Point3(sx, sy, az + 1.0))
+                seg.setPointB(Point3(sx + dx * look, sy + dy * look, az + 1.0))
+                keys[(round(sx, 3), round(sy, 3), round(sx + dx * look, 3), round(sy + dy * look, 3))] = (off, lat, sx, sy)
+            trav.traverse(builtins.render)
+            free = {off: look for off in offsets}
+            for e in queue.getEntries():
+                fr = e.getFrom()
+                a, b = fr.getPointA(), fr.getPointB()
+                hit = keys.get((round(a[0], 3), round(a[1], 3), round(b[0], 3), round(b[1], 3)))
+                if hit is None:
+                    continue
+                off, lat, sx, sy = hit
+                p = e.getSurfacePoint(builtins.render)
+                d = _m.hypot(p[0] - sx, p[1] - sy)
+                if d < free[off]:
+                    free[off] = d
+            return [free[o] for o in offsets]
+        except Exception:
+            World._probe_failed = True
+            return None
+
     @property
     def av(self):
         return getattr(builtins, "localAvatar", None)
@@ -116,7 +185,7 @@ class World:
                 pos = self.obj_pos(suit)
                 dist2 = sum((pos[i] - here[i]) ** 2 for i in range(3))
                 choices.append((dist2, suit))
-            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+            return self._pick(choices)
         except Exception:
             return None
 
@@ -152,7 +221,7 @@ class World:
                 pos = self.obj_pos(suit)
                 dist2 = sum((pos[i] - here[i]) ** 2 for i in range(3))
                 choices.append((dist2, suit))
-            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+            return self._pick(choices)
         except Exception:
             return None
 
@@ -172,7 +241,7 @@ class World:
                 pos = (p[0], p[1], p[2])
                 dist2 = sum((pos[i] - here[i]) ** 2 for i in range(3))
                 choices.append((dist2, spot))
-            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+            return self._pick(choices)
         except Exception:
             return None
 
@@ -473,7 +542,7 @@ class World:
                         choices.append((dist2, door))
                     except Exception:
                         continue
-            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+            return self._pick(choices)
         except Exception:
             return None
 
@@ -491,6 +560,129 @@ class World:
         except Exception:
             return False
 
+
+    # ---- NPCs that are not a fixed id (HQ officers, tailors), shops, trolley ----
+    def npc_type(self, npc_id):
+        try:
+            from toontown.toon import NPCToons
+            return NPCToons.NPCToonDict[npc_id][5]
+        except Exception:
+            return None
+
+    def turnin_npc(self, to_npc):
+        """The loaded NPC that can take a task: the exact NPC, or any HQ officer / tailor / NPC for the special targets."""
+        from anywhere_agent import turnin
+        kind = turnin.special_kind(to_npc)
+        return self.npc(to_npc) if kind is None else self.nearest_npc_of_kind(kind)
+
+    def nearest_npc_of_kind(self, kind):
+        from anywhere_agent import turnin
+        try:
+            here, best = self.pos(), None
+            for o in self.objects("DistributedNPC"):
+                npc_id = _g(o, "npcId")
+                if npc_id is None or not turnin.matches(kind, self.npc_type(npc_id)):
+                    continue
+                p = self.obj_pos(o)
+                d = sum((p[i] - here[i]) ** 2 for i in range(3))
+                if best is None or d < best[0]:
+                    best = (d, o)
+            return best[1] if best else None
+        except Exception:
+            return None
+
+    def special_npc_zone(self, kind):
+        """Interior zone of the HQ / tailor / Gag Shop clerk in the hood the toon is in."""
+        from anywhere_agent import turnin
+        want = turnin.wanted_type(kind)
+        if want is None:
+            return None
+        try:
+            from toontown.toon import NPCToons
+            from toontown.hood import ZoneUtil
+            hood = ZoneUtil.getCanonicalHoodId(self.place().getZoneId())
+            for desc in NPCToons.NPCToonDict.values():
+                if desc[5] == want and ZoneUtil.getCanonicalHoodId(desc[0]) == hood:
+                    return desc[0]
+        except Exception:
+            pass
+        return None
+
+    def _nearest_door(self, doors):
+        here, best = self.pos(), None
+        for door in doors:
+            try:
+                p = door.getDoorNodePath().getPos(builtins.render)
+            except Exception:
+                continue
+            d = sum((p[i] - here[i]) ** 2 for i in range(3))
+            if best is None or d < best[0]:
+                best = (d, door)
+        return best[1] if best else None
+
+    def door_into_zone(self, zone_id):
+        """A loaded door that leads into the building interior `zone_id` (interior zones are branch + 500 + block)."""
+        return self._nearest_door([d for d in self.objects("DistributedDoor") if _g(d, "otherZoneId") == zone_id])
+
+    def in_toon_interior(self):
+        try:
+            from toontown.hood import ZoneUtil
+            zid = self.place().getZoneId()
+            return bool(ZoneUtil.isInterior(zid)) and not ZoneUtil.isDynamicZone(zid)
+        except Exception:
+            return False
+
+    def interior_exit_door(self):
+        try:
+            from toontown.hood import ZoneUtil
+            zid = self.place().getZoneId()
+            return self._nearest_door([d for d in self.objects("DistributedDoor")
+                                       if _g(d, "zoneId") == zid and ZoneUtil.isInterior(_g(d, "zoneId", 0))])
+        except Exception:
+            return None
+
+    def quest_carry_limit(self):
+        try:
+            return int(self.av.getQuestCarryLimit())
+        except Exception:
+            return 1
+
+    def trolley(self):
+        try:
+            here, best = self.pos(), None
+            for o in self.objects("DistributedTrolley"):
+                p = self.obj_pos(o)
+                d = sum((p[i] - here[i]) ** 2 for i in range(3))
+                if best is None or d < best[0]:
+                    best = (d, o)
+            return best[1] if best else None
+        except Exception:
+            return None
+
+    def board_trolley(self, trolley):
+        """Same entry the game's trolley collision sphere uses."""
+        try:
+            if self.place_state() != "walk":
+                return False
+            trolley.handleEnterTrolleySphere(None)
+            return True
+        except Exception:
+            return False
+
+    def purchase_select(self, track, level):
+        """Press a gag in the Gag Shop: the same event the inventory buttons send (one gag per jellybean)."""
+        builtins.messenger.send("inventory-selection", [track, level])
+
+    def purchase_leave(self):
+        for clerk in self.objects("DistributedNPCClerk"):
+            purchase = _g(clerk, "purchase")
+            if purchase is not None:
+                try:
+                    purchase.handleDone(0)
+                    return True
+                except Exception:
+                    pass
+        return False
 
     # ---- place / battle ----
     def place(self):
@@ -567,7 +759,9 @@ class World:
             from panda3d.core import KeyboardButton, MouseButton
             mw = builtins.base.mouseWatcherNode
             btns = [KeyboardButton.up(), KeyboardButton.down(), KeyboardButton.left(), KeyboardButton.right(),
-                    KeyboardButton.control(), KeyboardButton.space(), MouseButton.one(), MouseButton.three()]
+                    KeyboardButton.control(), KeyboardButton.space()]
+            if not self.ignore_mouse:
+                btns += [MouseButton.one(), MouseButton.three()]
             for ch in "wasd":
                 btns.append(KeyboardButton.ascii_key(ch))
             return any(mw.is_button_down(b) for b in btns)

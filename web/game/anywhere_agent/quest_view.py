@@ -7,8 +7,13 @@ Entry = namedtuple("Entry", "quest_id from_npc to_npc reward_id progress")
 def parse(raw_quests):
     out = []
     for row in raw_quests or []:
-        if len(row) >= 5:
-            out.append(Entry(*row[:5]))
+        try:
+            if len(row) >= 5:
+                out.append(Entry(*row[:5]))
+        except (TypeError, ValueError):
+            # Ignore transient/malformed distributed quest rows rather than
+            # allowing one bad entry to stop the bot's frame task.
+            continue
     return out
 
 

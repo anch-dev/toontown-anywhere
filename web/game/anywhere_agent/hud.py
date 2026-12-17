@@ -1,5 +1,6 @@
 """Single in-game Bot Menu. Keep the play screen clear; all bot controls live in this panel."""
 import builtins
+import time
 
 
 class Hud:
@@ -22,6 +23,7 @@ class Hud:
         self._menu_labels = []
         self._menu_buttons = []
         self._line = None
+        self._last_refresh = 0.0
         self.text = OnscreenText(
             text="BOT: PAUSED", pos=(0.03, -0.07), scale=0.042,
             fg=(1, 1, 0.4, 1), shadow=(0, 0, 0, 1),
@@ -51,9 +53,27 @@ class Hud:
             self._build_menu()
         if self._panel.isHidden():
             self._panel.show()
-            self.refresh_menu()
+            self.refresh_menu(force=True)
         else:
             self._panel.hide()
+        # taps on the menu's own buttons must not count as a human grabbing the controls
+        self.agent.world.ignore_mouse = not self._panel.isHidden()
+
+    @staticmethod
+    def _share_available():
+        try:
+            import platform
+            return getattr(platform.window, "ttaShareLog", None) is not None
+        except Exception:
+            return False
+
+    def _share_log(self):
+        try:
+            import platform
+            platform.window.ttaShareLog()
+            self.agent.say("opened the diagnostic log share sheet")
+        except Exception as e:
+            self.agent.say("could not open the share sheet: %r" % (e,))
 
     def _label(self, text, pos, scale=0.043, color=(1, 1, 1, 1), parent=None):
         item = self._Label(
@@ -76,7 +96,7 @@ class Hud:
         self._panel = self._Frame(
             parent=builtins.base.aspect2d,
             frameColor=(0.035, 0.055, 0.09, 0.97),
-            frameSize=(-0.92, 0.92, -0.82, 0.82),
+            frameSize=(-0.92, 0.92, -0.97, 0.82),
             pos=(0, 0, 0), relief=1)
         self._label("TOONTOWN AUTOBOT", (-0.82, 0, 0.69), 0.065, (1, 0.86, 0.35, 1))
         self._button("CLOSE", (0.69, 0, 0.70), self.toggle_menu, 0.28, (0.42, 0.15, 0.15, 1))
@@ -97,19 +117,26 @@ class Hud:
         self._queue = self._OnscreenText(
             text="Loading tasks...", pos=(-0.80, -0.51), scale=0.030,
             fg=(0.92, 0.94, 1, 1), shadow=(0, 0, 0, 0.8),
-            align=TextNode.ALeft, mayChange=True, parent=self._panel)
+            align=self._TextNode.ALeft, mayChange=True, parent=self._panel)
         self._menu_labels.append(self._queue)
-        self._label("ACTIVITY", (-0.82, 0, -0.66), 0.043, (0.55, 0.78, 1, 1))
+        self._label("ACTIVITY", (-0.82, 0, -0.63), 0.043, (0.55, 0.78, 1, 1))
         self._activity = self._OnscreenText(
-            text="", pos=(-0.80, -0.76), scale=0.026,
+            text="", pos=(-0.80, -0.70), scale=0.026,
             fg=(0.75, 0.9, 0.78, 1), shadow=(0, 0, 0, 0.8),
-            align=TextNode.ALeft, mayChange=True, parent=self._panel)
+            align=self._TextNode.ALeft, mayChange=True, parent=self._panel)
         self._menu_labels.append(self._activity)
+        self._share_button = None
+        if self._share_available():
+            self._share_button = self._button("SHARE DIAGNOSTIC LOG", (0, 0, -0.89), self._share_log, 0.86, (0.14, 0.30, 0.42, 1))
         self._panel.hide()
 
-    def refresh_menu(self):
+    def refresh_menu(self, force=False):
         if self._panel is None:
             return
+        now = time.monotonic()
+        if not force and now - self._last_refresh < 0.5:
+            return
+        self._last_refresh = now
         self._button_text(self.agent.auto_quests, self.agent.auto_battle, self.agent.auto_cog_grind)
         try:
             options = self.agent.quest_options()
