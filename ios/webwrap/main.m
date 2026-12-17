@@ -50,6 +50,7 @@ static void TTALog(NSString *message) {
         [lower containsString:@"local_file_fail"] || [lower containsString:@"load requested"] ||
         [lower containsString:@"app_launch"];
     if (startup) TTAAppendBoundedLog(line, [docs URLByAppendingPathComponent:@"Toontown-Startup-Diagnostics.txt"]);
+    if ([safe containsString:@"[bot]"]) TTAAppendBoundedLog(line, [docs URLByAppendingPathComponent:@"Toontown-Bot-Log.txt"]);
 }
 
 @interface TTALocalSchemeHandler : NSObject <WKURLSchemeHandler, NSURLSessionDataDelegate>
@@ -201,7 +202,6 @@ static void TTALog(NSString *message) {
 @interface WebVC : UIViewController <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property (strong, nonatomic) WKWebView *web;
 @property (strong, nonatomic) UILabel *note;
-@property (strong, nonatomic) UIButton *logButton;
 @end
 
 @implementation WebVC
@@ -217,6 +217,7 @@ static void TTALog(NSString *message) {
     WKUserContentController *ucc = [[WKUserContentController alloc] init];
     [ucc addUserScript:[[WKUserScript alloc] initWithSource:@"window.TTA_NATIVE_RESOURCE_PROXY=true;" injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
     [ucc addScriptMessageHandler:self name:@"ttaLog"];
+    [ucc addScriptMessageHandler:self name:@"ttaShare"];      // the bot menu's "share diagnostic log" button
     [ucc addUserScript:[[WKUserScript alloc] initWithSource:@"(function(){function out(k,v){try{window.webkit.messageHandlers.ttaLog.postMessage(k+': '+String(v).slice(0,1200));}catch(e){}};['log','warn','error'].forEach(function(k){var old=console[k];console[k]=function(){out('JS_'+k,Array.prototype.join.call(arguments,' '));if(old)old.apply(console,arguments);};});window.addEventListener('error',function(e){out('JS_ERROR',(e.message||'')+' '+(e.filename||'')+':'+(e.lineno||''));});window.addEventListener('unhandledrejection',function(e){out('JS_REJECTION',e.reason);});var of=window.fetch;window.fetch=function(){var u=arguments[0]&&arguments[0].url||arguments[0];out('FETCH_START',u);return of.apply(this,arguments).then(function(r){out('FETCH_RESULT',u+' status='+r.status);return r;},function(e){out('FETCH_FAIL',u+' '+e);throw e;});};var WS=window.WebSocket;window.WebSocket=function(u,p){out('WS_CONNECT',u);var w=new WS(u,p);w.addEventListener('open',function(){out('WS_OPEN',u);});w.addEventListener('error',function(){out('WS_ERROR',u);});w.addEventListener('close',function(e){out('WS_CLOSE',u+' code='+e.code+' reason='+e.reason);});return w;};window.WebSocket.prototype=WS.prototype;var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){this.__ttaUrl=u;out('XHR_START',m+' '+u);this.addEventListener('loadend',function(){out('XHR_END',this.__ttaUrl+' status='+this.status);});return xo.apply(this,arguments);};})();" injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
     cfg.userContentController = ucc;
     cfg.websiteDataStore = [WKWebsiteDataStore defaultDataStore];       // persistent storage for settings and cached game assets
@@ -233,14 +234,6 @@ static void TTALog(NSString *message) {
     self.web.scrollView.bounces = NO;
     if (@available(iOS 16.4, *)) self.web.inspectable = YES;           // Safari's Develop menu can attach
     [self.view addSubview:self.web];
-    self.logButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.logButton setTitle:@"Share startup log" forState:UIControlStateNormal];
-    [self.logButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    self.logButton.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
-    self.logButton.layer.cornerRadius = 8;
-    self.logButton.frame = CGRectMake(12, 12, 180, 42);
-    [self.logButton addTarget:self action:@selector(shareLog) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:self.logButton];
     TTALog(@"APP_LAUNCH");
 
     [[UIApplication sharedApplication] setIdleTimerDisabled:YES];
@@ -252,13 +245,16 @@ static void TTALog(NSString *message) {
     NSString *compact = [docs stringByAppendingPathComponent:@"Toontown-Startup-Diagnostics.txt"];
     NSString *full = [docs stringByAppendingPathComponent:@"Toontown-Diagnostics.txt"];
     NSString *path = [[NSFileManager defaultManager] fileExistsAtPath:compact] ? compact : full;
-    NSURL *url = [NSURL fileURLWithPath:path];
-    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
-    vc.popoverPresentationController.sourceView = self.logButton;
-    vc.popoverPresentationController.sourceRect = self.logButton.bounds;
+    NSMutableArray *items = [NSMutableArray arrayWithObject:[NSURL fileURLWithPath:path]];
+    NSString *bot = [docs stringByAppendingPathComponent:@"Toontown-Bot-Log.txt"];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:bot]) [items addObject:[NSURL fileURLWithPath:bot]];     // what the bot did and where it got stuck
+    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:items applicationActivities:nil];
+    vc.popoverPresentationController.sourceView = self.view;
+    vc.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
     [self presentViewController:vc animated:YES completion:nil];
 }
 - (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
+    if ([message.name isEqualToString:@"ttaShare"]) { dispatch_async(dispatch_get_main_queue(), ^{ [self shareLog]; }); return; }
     TTALog([NSString stringWithFormat:@"WEB %@", message.body]);
 }
 - (void)load {
@@ -329,8 +325,6 @@ static void TTALog(NSString *message) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     self.web.frame = self.view.bounds;
-    self.logButton.frame = CGRectMake(12, self.view.safeAreaInsets.top + 10, 180, 42);
-    self.logButton.frame = CGRectMake(12, 12, 180, 42);
     // top up the right safe-area margin to what TTARightMargin asks for (the system's own value is left as it is)
     UIEdgeInsets add = self.additionalSafeAreaInsets;
     CGFloat inherent = self.view.safeAreaInsets.right - add.right;

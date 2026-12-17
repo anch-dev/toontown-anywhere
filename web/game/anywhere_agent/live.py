@@ -22,6 +22,75 @@ def _g(obj, name, default=None):
 
 
 class World:
+    exclude_ids = frozenset()   # id() of targets the agent has given up on for now (set by the agent before it asks for a target)
+    ignore_mouse = False        # true while the bot menu is open: taps on its buttons must not count as "a human grabbed the controls"
+    _probe_state = None
+    _probe_failed = False
+
+    def _pick(self, choices):
+        """Nearest (distance, object) pair that is not on the agent's ignore list."""
+        live = [c for c in choices if id(c[1]) not in self.exclude_ids]
+        return min(live, key=lambda pair: pair[0])[1] if live else None
+
+    def heading(self):
+        return float(self.av.getH(builtins.render))
+
+    def probe_free(self, offsets, look):
+        """How far the toon can walk before hitting a wall, for each heading offset (degrees, +left); None when probing is unavailable.
+        Casts short collision segments (body width: centre plus both sides for the forward arc) against the game's wall mask."""
+        if self._probe_failed:
+            return None
+        try:
+            from panda3d.core import BitMask32, CollisionHandlerQueue, CollisionNode, CollisionSegment, CollisionTraverser, Point3
+            try:
+                from otp.otpbase import OTPGlobals
+                wall = OTPGlobals.WallBitmask
+            except Exception:
+                wall = BitMask32(1)
+            st = World._probe_state
+            if st is None:
+                trav, queue, node = CollisionTraverser("ttbot-probe"), CollisionHandlerQueue(), CollisionNode("ttbot-probe")
+                node.setFromCollideMask(wall)
+                node.setIntoCollideMask(BitMask32.allOff())
+                segs = []
+                for off in offsets:
+                    for lat in ((0.0, 0.6, -0.6) if -65 <= off <= 65 else (0.0,)):
+                        seg = CollisionSegment()
+                        node.addSolid(seg)
+                        segs.append((off, lat, seg))
+                np_ = builtins.render.attachNewNode(node)
+                trav.addCollider(np_, queue)
+                st = World._probe_state = (trav, queue, np_, segs)
+            trav, queue, _np, segs = st
+            import math as _m
+            ax, ay, az = self.pos()
+            h = self.heading()
+            keys = {}
+            for off, lat, seg in segs:
+                a = _m.radians(h + off)
+                dx, dy = -_m.sin(a), _m.cos(a)
+                sx, sy = ax - dy * lat, ay + dx * lat
+                seg.setPointA(Point3(sx, sy, az + 1.0))
+                seg.setPointB(Point3(sx + dx * look, sy + dy * look, az + 1.0))
+                keys[(round(sx, 3), round(sy, 3), round(sx + dx * look, 3), round(sy + dy * look, 3))] = (off, lat, sx, sy)
+            trav.traverse(builtins.render)
+            free = {off: look for off in offsets}
+            for e in queue.getEntries():
+                fr = e.getFrom()
+                a, b = fr.getPointA(), fr.getPointB()
+                hit = keys.get((round(a[0], 3), round(a[1], 3), round(b[0], 3), round(b[1], 3)))
+                if hit is None:
+                    continue
+                off, lat, sx, sy = hit
+                p = e.getSurfacePoint(builtins.render)
+                d = _m.hypot(p[0] - sx, p[1] - sy)
+                if d < free[off]:
+                    free[off] = d
+            return [free[o] for o in offsets]
+        except Exception:
+            World._probe_failed = True
+            return None
+
     @property
     def av(self):
         return getattr(builtins, "localAvatar", None)
@@ -116,7 +185,7 @@ class World:
                 pos = self.obj_pos(suit)
                 dist2 = sum((pos[i] - here[i]) ** 2 for i in range(3))
                 choices.append((dist2, suit))
-            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+            return self._pick(choices)
         except Exception:
             return None
 
@@ -152,7 +221,7 @@ class World:
                 pos = self.obj_pos(suit)
                 dist2 = sum((pos[i] - here[i]) ** 2 for i in range(3))
                 choices.append((dist2, suit))
-            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+            return self._pick(choices)
         except Exception:
             return None
 
@@ -172,7 +241,7 @@ class World:
                 pos = (p[0], p[1], p[2])
                 dist2 = sum((pos[i] - here[i]) ** 2 for i in range(3))
                 choices.append((dist2, spot))
-            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+            return self._pick(choices)
         except Exception:
             return None
 
@@ -473,7 +542,7 @@ class World:
                         choices.append((dist2, door))
                     except Exception:
                         continue
-            return min(choices, key=lambda pair: pair[0])[1] if choices else None
+            return self._pick(choices)
         except Exception:
             return None
 
@@ -690,7 +759,9 @@ class World:
             from panda3d.core import KeyboardButton, MouseButton
             mw = builtins.base.mouseWatcherNode
             btns = [KeyboardButton.up(), KeyboardButton.down(), KeyboardButton.left(), KeyboardButton.right(),
-                    KeyboardButton.control(), KeyboardButton.space(), MouseButton.one(), MouseButton.three()]
+                    KeyboardButton.control(), KeyboardButton.space()]
+            if not self.ignore_mouse:
+                btns += [MouseButton.one(), MouseButton.three()]
             for ch in "wasd":
                 btns.append(KeyboardButton.ascii_key(ch))
             return any(mw.is_button_down(b) for b in btns)

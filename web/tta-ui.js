@@ -142,7 +142,7 @@
     // Always capture startup-stage checkpoints and fatal JS errors in the bundled iOS
     // client. Full console/Python/performance logging remains opt-in with ?log=1.
     const nativeStartupLine = NATIVE_DIAGNOSTICS &&
-      /^JS\| (startup |page error|unhandled rejection)/.test(String(m));
+      /^(JS\| (startup |page error|unhandled rejection)|PY\| \[bot\] )/.test(String(m));
     if (LOGGING || nativeStartupLine) {
       // On iOS, sendBeacon('/__log') is not a real route in the local scheme handler.
       // Use the native WKScriptMessageHandler so diagnostics reach the shareable log.
@@ -159,6 +159,10 @@
     dn++; try { new Image().src = '/__d?' + encodeURIComponent(m) + '&r=' + Date.now(); } catch (e) {}
   }
   T.plog = plog;
+  // the bot menu's "share diagnostic log" button calls this (iOS app only; elsewhere the function does not exist and the button is hidden)
+  if (NATIVE_DIAGNOSTICS) window.ttaShareLog = function () {
+    try { window.webkit.messageHandlers.ttaShare.postMessage('share'); return true; } catch (e) { return false; }
+  };
   plog('JS| resource route protocol=' + location.protocol + ' nativeProxy=' + NATIVE_RESOURCE_PROXY + ' server=' + (function(){try{return new URL(prefs.base).host;}catch(e){return 'unconfigured';}})());
   {
     addEventListener('error', (e) => plog('JS| page error: ' + e.message + ' @ ' + (e.filename || '') + ':' + (e.lineno || '')));

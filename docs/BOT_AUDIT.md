@@ -45,3 +45,30 @@ Takeover on iOS touch: the thumb stick and arrows of the web client bypass `inpu
 
 Known gaps: the bot does not choose rewards with logic beyond the game's defaults, does not restock or buy gags except for
 delivery tasks, does not handle being sad (it will fight at low HP by running), and cannot enter Cog HQs.
+
+## Navigation and diagnostics (rewritten after on-device testing)
+
+**Before:** the bot steered in a straight line at its target and, when stuck, turned right for a moment. Any wall, building corner or
+fence in between froze it, and four failed recoveries paused the whole bot. Arrival was a fixed 1.5 m, which solid NPCs and doors
+often never allowed.
+
+**Now** (`nav.py`, wired in by `agent.py`; the game adapter adds `probe_free`):
+- **Probing:** 16 short collision segments per sample against the game's wall mask (the forward arc is probed at body width).
+- **Memory + routing:** probes build a 1 m map of walls and open space; A* routes around known walls and treats unexplored ground as open,
+  so the toon heads straight at the target until it discovers an obstacle, then goes around it. This is what gets it out of dead ends.
+- **Recovery:** not moving while trying to -> back up and turn, alternating or toward the open side; escalating.
+- **Giving up:** a walled-in target, repeated recoveries, or a long time with neither new ground nor a shorter distance makes the bot
+  drop *that target* for 2 minutes and pick another. It pauses (with the reason) only after four give-ups in a row.
+- **Arrival:** per target type (NPC 3.0 m, door 2.8 m, trolley 3.5 m, Cog 3.0 m, fishing spot 2.5 m). If it gives up within 2.5x the radius,
+  it still tries the interaction, which covers solid NPCs and doors.
+- **Other fixes:** a target that vanishes is dropped after 6 s; a failed battle step is retried instead of being marked handled; taps on the
+  bot menu no longer count as a human taking over; the planner runs at 10 Hz so the browser Python stays responsive.
+
+**Diagnostics:** the floating native "Share startup log" button is removed. The bot menu has **SHARE DIAGNOSTIC LOG** at the bottom
+(iOS app only; hidden elsewhere). It opens the share sheet with the startup log and a separate **Toontown-Bot-Log.txt** holding the bot's
+own lines (`[bot] ...`: goals, give-ups, recoveries, and a status heartbeat every 20 s with position and heading).
+
+Verification: unit tests drive the navigator through simulated walls, gaps, a U-shaped trap, a dead end and a sealed box, and 97/97 random
+reachable obstacle fields (about 1.5 ms per decision on a desktop Python). **Not verified on a device:** how the real game's collision geometry
+responds to the probes (walls only: the probe uses the game's wall mask, so low obstacles that use other masks are invisible to it and are
+handled by the stuck recoveries).

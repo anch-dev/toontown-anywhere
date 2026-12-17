@@ -1,8 +1,9 @@
 """The bot brain: one tick per frame. Starts PAUSED; F8 / the BOT button toggles; any human input pauses it at once."""
+import math
 import time
 from collections import deque
 
-from anywhere_agent import activities, battle_choice, gags, geometry, quest_view, turnin
+from anywhere_agent import activities, battle_choice, gags, nav, quest_view, turnin
 from anywhere_agent.stuck import StuckDetector
 from anywhere_agent.takeover import HumanGuard
 
@@ -10,8 +11,11 @@ CTRL = ("forward", "turnLeft", "turnRight")
 
 
 class Agent:
-    def __init__(self, world, hud=None, clock=time.monotonic, low_hp_frac=0.3):
+    def __init__(self, world, hud=None, clock=time.monotonic, low_hp_frac=0.3, log=None):
         self.world, self.hud, self.clock = world, hud, clock
+        self._sink = log                   # called with each diagnostic line (the app's shareable log); None in tests
+        self._last_line = ("", -99.0)
+        self._beat_at = 0.0
         self.low_hp_frac = low_hp_frac
         self.paused = True
         self.goal = None                 # ("point", x, y, z) | ("npc", npc_id)
@@ -27,6 +31,7 @@ class Agent:
         self._recover_until = 0.0
         self._recoveries = 0
         self._battle_seen = None
+        self._battle_retry_at = 0.0
         self._status = ""
         self._manual_guard_after = 0.0
         self._blocked = {}                 # quest_id -> why the bot cannot do it (shown in the menu)
@@ -34,10 +39,28 @@ class Agent:
         self._pickup = activities.PickupLimiter(clock)
         self._wait = activities.Waiter(480.0, clock)   # time spent in a state the bot cannot act in (loading, minigame...)
         self._interior_since = None
+        self._nav = nav.Navigator(clock)
+        self._nav_goal = None
+        self._nav_act = None
+        self._nav_t = -1.0
+        self._ignored = {}                 # goal key -> time until which the bot will not try that target again
+        self._abandons = []                # times of recent give-ups, to stop when nothing is reachable
+        self._lost_since = None
 
     # ---- control surface ----
+    def _emit(self, line):
+        if self._sink is not None:
+            try:
+                self._sink("[bot] " + line)
+            except Exception:
+                pass
+
     def say(self, msg):
         self.log.append(msg)
+        now = self.clock()
+        if msg != self._last_line[0] or now - self._last_line[1] > 3.0:
+            self._last_line = (msg, now)
+            self._emit(msg)
 
     def toggle(self):
         self.resume() if self.paused else self.pause("hotkey")
@@ -53,6 +76,8 @@ class Agent:
         self._manual_guard_after = self.clock() + 0.35
         self._recoveries = 0
         self.stuck.reset()
+        self._nav.reset()
+        self._abandons = []
         self.say("AUTO on")
 
     def toggle_auto_quests(self):
@@ -173,19 +198,40 @@ class Agent:
                 self._interior_since = self.clock()
         else:
             self._interior_since = None
+        self._prune_ignored()
+        w.exclude_ids = self._ignored_ids()
         if self.goal is None and (self.auto_quests or self.auto_cog_grind):
             self.goal = self._quest_goal()
+        if self.goal != self._nav_goal:
+            self._nav.reset()
+            self._nav_goal, self._nav_act, self._lost_since = self.goal, None, None
         target = self._target_pos()
         if target is None:
             self._release()
-            self._status = "idle (no goal)" if self.goal is None else "waiting: target not loaded"
+            if self.goal is None:
+                self._status = "idle (no goal)"
+            else:
+                self._status = "waiting: target not loaded"
+                if self._lost_since is None:
+                    self._lost_since = self.clock()
+                elif self.clock() - self._lost_since > 6.0:
+                    self.say("target disappeared, dropping the goal")
+                    self.goal = None
             return self._draw(None)
+        self._lost_since = None
         self._walk(target)
         return self._draw(target)
 
     def _draw(self, target):
         hp, mx = self.world.hp() if self.world.ready() else (0, 0)
         status = "%s | hp %s/%s | goal %s" % (self._status, hp, mx, self.goal)
+        now = self.clock()
+        if self._sink is not None and not self.paused and now - self._beat_at >= 20.0:
+            self._beat_at = now
+            try:
+                self._emit("hb pos %.0f,%.0f h %.0f | %s | walls known %d" % (*self.world.pos()[:2], self.world.heading(), status, len(self._nav.walls)))
+            except Exception:
+                self._emit("hb " + status)
         if self.hud:
             self.hud.update(status, list(self.log), target, self.world.pos())
         return status
@@ -478,90 +524,139 @@ class Agent:
         npc = self.world.npc(g[1])
         return self.world.obj_pos(npc) if npc is not None else None
 
+    def _arrive_radius(self):
+        """How close counts as 'there'. Solid things (NPCs, doors, Cogs, the trolley) keep the toon a little short of their centre."""
+        return {"npc": 3.0, "building": 2.8, "trolley": 3.5, "fishspot": 2.5, "tunnel": 3.0, "object": 3.0, "point": 1.5}.get(self.goal[0] if self.goal else "", 2.0)
+
+    def _arrive(self):
+        self._release()
+        arrived_goal = self.goal
+        self._release()
+        arrived_goal = self.goal
+        if arrived_goal and arrived_goal[0] == "npc":
+            if self.world.interact_npc(arrived_goal[1]):
+                self.say("interacting with NPC %s" % arrived_goal[1])
+                self._status = "NPC interaction"
+            else:
+                self.say("NPC %s is not ready to interact" % arrived_goal[1])
+                self._status = "waiting for NPC"
+        elif arrived_goal and arrived_goal[0] == "building":
+            if self.world.enter_building(arrived_goal[1]):
+                self.say("entering matching building")
+                self._status = "entering building"
+            else:
+                self.say("building door is not ready")
+                self._status = "waiting for building door"
+        elif arrived_goal and arrived_goal[0] == "trolley":
+            if self.world.board_trolley(arrived_goal[1]):
+                self.say("boarding the trolley")
+                self._status = "boarding the trolley"
+                self._wait.reset()
+            else:
+                self.say("trolley is not ready")
+                self._status = "waiting for the trolley"
+        elif arrived_goal and arrived_goal[0] == "fishspot":
+            if self.world.enter_fishing(arrived_goal[1]):
+                self.say("entering fishing spot")
+                self._status = "entering fishing spot"
+            else:
+                self.say("fishing spot is not ready")
+                self._status = "waiting for fishing spot"
+        elif arrived_goal and arrived_goal[0] == "tunnel":
+            if self.world.enter_tunnel(arrived_goal[2]):
+                self.say("using tunnel toward zone %s" % arrived_goal[3])
+                self._status = "changing zone"
+            else:
+                self.say("tunnel is not ready")
+                self._status = "waiting for tunnel"
+        else:
+            self.say("arrived (%s)" % (arrived_goal,))
+            self._status = "arrived"
+        self.goal = None
+        self._nav.reset()
+
+    def _goal_key(self, goal):
+        kind = goal[0]
+        if kind in ("object", "building", "trolley", "fishspot"):
+            return (kind, id(goal[1]))
+        if kind == "npc":
+            return ("npc", goal[1])
+        if kind == "tunnel":
+            return ("tunnel", goal[3] if len(goal) > 3 else None)
+        return (kind,) + tuple(goal[1:])
+
+    def _is_ignored(self, key):
+        return self._ignored.get(key, 0.0) > self.clock()
+
+    def _prune_ignored(self):
+        now = self.clock()
+        for k in [k for k, t in self._ignored.items() if t <= now]:
+            del self._ignored[k]
+
+    def _ignored_ids(self):
+        return frozenset(k[1] for k in self._ignored if k[0] in ("object", "building", "trolley", "fishspot"))
+
+    def _abandon(self, reason):
+        now = self.clock()
+        goal = self.goal
+        if goal is not None:
+            self._ignored[self._goal_key(goal)] = now + 120.0
+        self.say("giving up on %s: %s" % (goal[0] if goal else "goal", reason))
+        self._abandons = [t for t in self._abandons if now - t < 240.0] + [now]
+        self.goal = None
+        self._release()
+        self._nav.reset()
+        if len(self._abandons) >= 4:
+            self.pause("could not reach 4 targets in a row (%s) - please take over" % reason)
+
     def _walk(self, target):
         w, now = self.world, self.clock()
+        radius = self._arrive_radius()
         rx, ry = w.rel(*target)
-        s = geometry.steer(rx, ry)
-        if s["arrived"]:
-            self._release()
-            arrived_goal = self.goal
-            if arrived_goal and arrived_goal[0] == "npc":
-                if self.world.interact_npc(arrived_goal[1]):
-                    self.say("interacting with NPC %s" % arrived_goal[1])
-                    self._status = "NPC interaction"
-                else:
-                    self.say("NPC %s is not ready to interact" % arrived_goal[1])
-                    self._status = "waiting for NPC"
-            elif arrived_goal and arrived_goal[0] == "building":
-                if self.world.enter_building(arrived_goal[1]):
-                    self.say("entering matching building")
-                    self._status = "entering building"
-                else:
-                    self.say("building door is not ready")
-                    self._status = "waiting for building door"
-            elif arrived_goal and arrived_goal[0] == "trolley":
-                if self.world.board_trolley(arrived_goal[1]):
-                    self.say("boarding the trolley")
-                    self._status = "boarding the trolley"
-                    self._wait.reset()
-                else:
-                    self.say("trolley is not ready")
-                    self._status = "waiting for the trolley"
-            elif arrived_goal and arrived_goal[0] == "fishspot":
-                if self.world.enter_fishing(arrived_goal[1]):
-                    self.say("entering fishing spot")
-                    self._status = "entering fishing spot"
-                else:
-                    self.say("fishing spot is not ready")
-                    self._status = "waiting for fishing spot"
-            elif arrived_goal and arrived_goal[0] == "tunnel":
-                if self.world.enter_tunnel(arrived_goal[2]):
-                    self.say("using tunnel toward zone %s" % arrived_goal[3])
-                    self._status = "changing zone"
-                else:
-                    self.say("tunnel is not ready")
-                    self._status = "waiting for tunnel"
-            else:
-                self.say("arrived (%s)" % (arrived_goal,))
-                self._status = "arrived"
-            self.goal = None
+        dist = math.hypot(rx, ry)
+        if dist <= radius:
+            self._arrive()
             return
-        if now < self._recover_until:
-            self._hold("forward", True)
-            self._hold("turnRight", True)
-            self._hold("turnLeft", False)
-            self._status = "unsticking"
-            return
-        self._hold("turnLeft", s["left"])
-        self._hold("turnRight", s["right"])
-        self._hold("forward", s["forward"])
-        self._status = "walking %.0fm" % s["dist"]
-        if self.stuck.update(w.pos(), s["forward"]):
-            self._recoveries += 1
-            self.stuck.reset()
-            self._recover_until = now + 0.8
-            self.say("stuck, recovery %d" % self._recoveries)
-            if self._recoveries >= 4:
-                self.pause("stuck near %.0f,%.0f - please take over" % w.pos()[:2])
+        # probe and decide ~10 times a second (the game runs Python in a browser); hold the last decision in between
+        if self._nav_act is None or now - self._nav_t >= 0.1:
+            probe = getattr(w, "probe_free", None)
+            free = probe(nav.OFFSETS, nav.LOOK) if probe else None
+            act = self._nav.decide((target[0], target[1]), w.pos(), w.heading(), free)
+            self._nav_t, self._nav_act = now, act
+            if act.event:
+                self.say("nav: %s at %.0f,%.0f (%s)" % (act.event, w.pos()[0], w.pos()[1], self.goal[0]))
+            if act.give_up:
+                if dist <= radius * 2.5:
+                    self._arrive()           # solid NPCs/doors can stop the toon a little short; try the interaction from here
+                else:
+                    self._abandon(act.event or "unreachable")
+                return
+        act = self._nav_act
+        self._hold("turnLeft", act.left)
+        self._hold("turnRight", act.right)
+        self._hold("forward", act.forward)
+        self._hold("reverse", act.reverse)
+        self._status = "%s %.0fm" % (act.status or "walking", dist)
 
     # ---- battle ----
     def _battle_tick(self):
         w = self.world
         tb, st = w.town_battle(), w.battle_state()
-        if tb is None or st is None or st == self._battle_seen:
+        if tb is None or st is None or st == self._battle_seen or self.clock() < self._battle_retry_at:
             return
-        self._battle_seen = st
         try:
             if st == "Attack":
                 hp, mx = w.hp()
                 if mx and hp / float(mx) < self.low_hp_frac:
                     self.say("low hp - running")
                     getattr(tb, "_TownBattle__handleAttackPanelDone")({"mode": "Run"})
+                    self._battle_seen = st
                     return
                 pick = battle_choice.pick_attack(w.num_item)
                 if pick is None:
                     self.say("no gags - passing")
                     getattr(tb, "_TownBattle__handleAttackPanelDone")({"mode": "Pass"})
+                    self._battle_seen = st
                     return
                 self.say("attack track %d level %d" % pick)
                 getattr(tb, "_TownBattle__handleAttackPanelDone")({"mode": "Inventory", "track": pick[0], "level": pick[1]})
@@ -570,5 +665,7 @@ class Agent:
                 getattr(tb, "_TownBattle__handleChooseCogPanelDone")({"mode": "Avatar", "avatar": idx})
             elif st == "Run":
                 getattr(tb, "_TownBattle__handleRunPanelDone")(1)  # DGG.DIALOG_OK
+            self._battle_seen = st
         except Exception as e:
+            self._battle_retry_at = self.clock() + 0.5      # try again shortly instead of hammering the handler every frame
             self.say("battle step failed: %r" % (e,))

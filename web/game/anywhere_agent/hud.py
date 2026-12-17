@@ -56,6 +56,24 @@ class Hud:
             self.refresh_menu(force=True)
         else:
             self._panel.hide()
+        # taps on the menu's own buttons must not count as a human grabbing the controls
+        self.agent.world.ignore_mouse = not self._panel.isHidden()
+
+    @staticmethod
+    def _share_available():
+        try:
+            import platform
+            return getattr(platform.window, "ttaShareLog", None) is not None
+        except Exception:
+            return False
+
+    def _share_log(self):
+        try:
+            import platform
+            platform.window.ttaShareLog()
+            self.agent.say("opened the diagnostic log share sheet")
+        except Exception as e:
+            self.agent.say("could not open the share sheet: %r" % (e,))
 
     def _label(self, text, pos, scale=0.043, color=(1, 1, 1, 1), parent=None):
         item = self._Label(
@@ -78,7 +96,7 @@ class Hud:
         self._panel = self._Frame(
             parent=builtins.base.aspect2d,
             frameColor=(0.035, 0.055, 0.09, 0.97),
-            frameSize=(-0.92, 0.92, -0.82, 0.82),
+            frameSize=(-0.92, 0.92, -0.97, 0.82),
             pos=(0, 0, 0), relief=1)
         self._label("TOONTOWN AUTOBOT", (-0.82, 0, 0.69), 0.065, (1, 0.86, 0.35, 1))
         self._button("CLOSE", (0.69, 0, 0.70), self.toggle_menu, 0.28, (0.42, 0.15, 0.15, 1))
@@ -101,12 +119,15 @@ class Hud:
             fg=(0.92, 0.94, 1, 1), shadow=(0, 0, 0, 0.8),
             align=self._TextNode.ALeft, mayChange=True, parent=self._panel)
         self._menu_labels.append(self._queue)
-        self._label("ACTIVITY", (-0.82, 0, -0.66), 0.043, (0.55, 0.78, 1, 1))
+        self._label("ACTIVITY", (-0.82, 0, -0.63), 0.043, (0.55, 0.78, 1, 1))
         self._activity = self._OnscreenText(
-            text="", pos=(-0.80, -0.76), scale=0.026,
+            text="", pos=(-0.80, -0.70), scale=0.026,
             fg=(0.75, 0.9, 0.78, 1), shadow=(0, 0, 0, 0.8),
             align=self._TextNode.ALeft, mayChange=True, parent=self._panel)
         self._menu_labels.append(self._activity)
+        self._share_button = None
+        if self._share_available():
+            self._share_button = self._button("SHARE DIAGNOSTIC LOG", (0, 0, -0.89), self._share_log, 0.86, (0.14, 0.30, 0.42, 1))
         self._panel.hide()
 
     def refresh_menu(self, force=False):
