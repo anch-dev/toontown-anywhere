@@ -250,7 +250,7 @@ static void TTALog(NSString *message) {
     if ([[NSFileManager defaultManager] fileExistsAtPath:bot]) [items addObject:[NSURL fileURLWithPath:bot]];     // what the bot did and where it got stuck
     UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:items applicationActivities:nil];
     vc.popoverPresentationController.sourceView = self.view;
-    vc.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+    vc.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2, 1, 1);
     [self presentViewController:vc animated:YES completion:nil];
 }
 - (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
