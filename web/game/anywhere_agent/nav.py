@@ -88,13 +88,19 @@ class Navigator:
                 self.walls.add(_cell(pos[0] + dx * (d + 0.2), pos[1] + dy * (d + 0.2)))
         self.walls.discard(_cell(pos[0], pos[1]))
 
-    def _plan(self, start, goal):
-        """A* over the learned map; unexplored cells count as open. Returns a list of cells or None when sealed in."""
+    def _plan(self, start, goal, radius=2.0):
+        """A* over the learned map; unexplored cells count as open. Returns a list of cells or None when sealed in.
+        The route ends once it is within `radius` of the goal, and walls within a little more than that of the goal are ignored:
+        tunnel mouths, doors and NPCs sit inside or against solid geometry, so the goal point itself is often 'walled in'."""
         sc, gc = _cell(*start), _cell(*goal)
         pad = 30
         x0, x1 = min(sc[0], gc[0]) - pad, max(sc[0], gc[0]) + pad
         y0, y1 = min(sc[1], gc[1]) - pad, max(sc[1], gc[1]) + pad
-        near_goal = {(gc[0] + i, gc[1] + j) for i in range(-2, 3) for j in range(-2, 3)}
+        reach = radius + 1.5
+        span = int(math.ceil(reach / CELL))
+        near_goal = {(gc[0] + i, gc[1] + j) for i in range(-span, span + 1) for j in range(-span, span + 1)
+                     if math.hypot(i, j) * CELL <= reach}
+        done_r = max(radius - 0.7, 1.0)
         walls = self.walls
 
         def passable(c):
@@ -116,7 +122,7 @@ class Navigator:
             if gcost > g.get(cur, 1e18):
                 continue
             n += 1
-            if cur == gc or (cur in near_goal and math.hypot(cur[0] - gc[0], cur[1] - gc[1]) <= 1.5):
+            if cur == gc or math.hypot(cur[0] - gc[0], cur[1] - gc[1]) * CELL <= done_r:
                 path = [cur]
                 while cur in came:
                     cur = came[cur]
@@ -180,7 +186,7 @@ class Navigator:
         return off > deadband, off < -deadband
 
     # ---- main entry ----
-    def decide(self, goal, pos, heading, free):
+    def decide(self, goal, pos, heading, free, goal_radius=2.0):
         now = self.clock()
         pos = (pos[0], pos[1])
         dist = math.dist(pos, goal)
@@ -222,7 +228,7 @@ class Navigator:
 
         if now - self._path_t > REPLAN_EVERY:
             self._path_t = now
-            self._path = self._plan(pos, goal)
+            self._path = self._plan(pos, goal, goal_radius)
             if self._path is None:
                 self._nopath += 1
             else:

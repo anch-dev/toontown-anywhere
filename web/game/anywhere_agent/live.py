@@ -26,6 +26,8 @@ class World:
     ignore_mouse = False        # true while the bot menu is open: taps on its buttons must not count as "a human grabbed the controls"
     _probe_state = None
     _probe_failed = False
+    last_error = ""
+    last_human = ""            # what the last physical_down() hit, for the "PAUSED: human input" message
 
     def _pick(self, choices):
         """Nearest (distance, object) pair that is not on the agent's ignore list."""
@@ -425,9 +427,12 @@ class World:
             place = self.place()
             if place is None or place.fsm.getCurrentState().getName() != "walk":
                 return False
-            builtins.messenger.send(event)
+            # the game registers this as handler(requestStatus, collEntry): the collision entry is the event's own argument,
+            # so an event sent without it raised a TypeError (the bot's old "tunnel is not ready")
+            builtins.messenger.send(event, [None])
             return True
-        except Exception:
+        except Exception as e:
+            self.last_error = repr(e)
             return False
 
     def interact_npc(self, npc_id):
@@ -748,23 +753,29 @@ class World:
         return bool(_input_state().isSet(name))
 
     def physical_down(self):
-        """Any real key, mouse button or on-screen thumb stick in use (the web client's touch controls bypass inputState)."""
+        """A real key or the on-screen thumb stick in use (the web client's touch controls bypass inputState).
+        Sets last_human to what was seen so the pause message can say why."""
         try:
             import webui_core as wc  # present in the Toontown: Anywhere web client only
             if any(abs(v) > 0.05 for v in wc._analog) or any(wc._dirs.values()):
+                self.last_human = "touch controls"
                 return True
         except Exception:
             pass
         try:
-            from panda3d.core import KeyboardButton, MouseButton
+            from panda3d.core import KeyboardButton
             mw = builtins.base.mouseWatcherNode
-            btns = [KeyboardButton.up(), KeyboardButton.down(), KeyboardButton.left(), KeyboardButton.right(),
-                    KeyboardButton.control(), KeyboardButton.space()]
-            if not self.ignore_mouse:
-                btns += [MouseButton.one(), MouseButton.three()]
-            for ch in "wasd":
-                btns.append(KeyboardButton.ascii_key(ch))
-            return any(mw.is_button_down(b) for b in btns)
+            # Keyboard movement keys only. Mouse buttons are deliberately NOT watched: on a touch screen every finger on the
+            # screen (camera drag, menu taps, a button's release) is a "mouse button", and the game has no click-to-walk, so
+            # counting them paused the bot whenever the menu was closed or a touch lingered.
+            named = [("up", KeyboardButton.up()), ("down", KeyboardButton.down()), ("left", KeyboardButton.left()),
+                     ("right", KeyboardButton.right()), ("control", KeyboardButton.control()), ("space", KeyboardButton.space())]
+            named += [(ch, KeyboardButton.ascii_key(ch)) for ch in "wasd"]
+            for name, btn in named:
+                if mw.is_button_down(btn):
+                    self.last_human = "key " + name
+                    return True
+            return False
         except Exception:
             return False
 

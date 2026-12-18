@@ -72,3 +72,16 @@ Verification: unit tests drive the navigator through simulated walls, gaps, a U-
 reachable obstacle fields (about 1.5 ms per decision on a desktop Python). **Not verified on a device:** how the real game's collision geometry
 responds to the probes (walls only: the probe uses the game's wall mask, so low obstacles that use other masks are invisible to it and are
 handled by the stuck recoveries).
+
+## Fixes from the first on-device bot log
+
+- **Tunnels never worked.** The game registers a tunnel's trigger as `handler(requestStatus, collEntry)`. The bot sent the event with no
+  arguments, so every attempt raised a `TypeError` that the bot reported as "tunnel is not ready". It now sends the event with its collision
+  entry, and a failure logs the real reason. (`tests/test_live_adapter.py` reproduces the old failure and the fix.)
+- **"Target is walled in" on tunnels.** A tunnel mouth, door or NPC sits inside solid geometry, so the exact goal point looked unreachable.
+  The planner now ends a route once it is within the arrival radius and ignores walls just around the goal.
+- **Touches paused the bot.** Any finger on the screen counted as a mouse press and therefore as "a human took over", so the bot could stop
+  as soon as the menu was closed. Only real movement input (keyboard movement keys, the on-screen thumb stick, or another source holding a
+  movement control) pauses it now, and the pause message names which one.
+- **Silent idling.** With nothing to do the bot said only "idle (no goal)". It now says why (for example "task 2150 (VisitQuest): waiting for
+  target NPC zone or NPC load", or "turn on AUTO TASKS or COG GRIND") and logs each change to the bot log.

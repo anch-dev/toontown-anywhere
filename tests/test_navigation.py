@@ -70,7 +70,7 @@ def navigate(sim, goal, seconds=90, probe=True, arrive=2.0):
         c.t += dt
         if math.dist((sim.x, sim.y), goal) <= arrive:
             return "arrived", c.t, n
-        act = n.decide(goal, (sim.x, sim.y), sim.h, sim.probe() if probe else None)
+        act = n.decide(goal, (sim.x, sim.y), sim.h, sim.probe() if probe else None, goal_radius=arrive)
         if act.give_up:
             return "gave up", c.t, n
         sim.move(act, dt)
@@ -122,6 +122,16 @@ class NavigationTests(unittest.TestCase):
         free[nav.OFFSETS.index(25)] = 1.0
         self.assertEqual(nav.Navigator._free_at(free, 20), 1.0)
         self.assertEqual(nav.Navigator._free_at(free, -50), 7.0)
+
+    def test_goal_buried_in_solid_geometry_is_approached_not_declared_walled_in(self):
+        # a tunnel mouth / door / NPC sits inside or against solid walls: the toon must get as close as the walls allow
+        r, t, _ = navigate(Sim([(-6, 40, 6, 44)]), (0, 42), arrive=4.0)
+        self.assertEqual(r, "arrived", t)
+
+    def test_goal_at_the_back_of_a_three_sided_alcove(self):
+        walls = [(-5, 38, -3, 50), (3, 38, 5, 50), (-5, 50, 5, 52)]
+        r, t, _ = navigate(Sim(walls), (0, 46), arrive=3.0)
+        self.assertEqual(r, "arrived", t)
 
     def test_reaching_a_point_exactly_at_the_wall_arrival_radius(self):
         sim = Sim([(-5, 10, 5, 12)])

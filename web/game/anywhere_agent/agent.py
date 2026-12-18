@@ -46,6 +46,8 @@ class Agent:
         self._ignored = {}                 # goal key -> time until which the bot will not try that target again
         self._abandons = []                # times of recent give-ups, to stop when nothing is reachable
         self._lost_since = None
+        self._plan_note = ""
+        self._last_idle = ""
 
     # ---- control surface ----
     def _emit(self, line):
@@ -157,7 +159,8 @@ class Agent:
         if not w.ready():
             return
         if not self.paused and self.clock() >= self._manual_guard_after and self.guard.human_active(self.held):
-            self.pause("human input (F8 to resume)")
+            why = (getattr(self.world, "last_human", "") or "movement input") if self.guard.reason == "physical" else self.guard.reason
+            self.pause("human input (%s) - press START to resume" % why)
         if self.paused:
             self._release()
             self._status = "PAUSED"
@@ -201,7 +204,10 @@ class Agent:
         self._prune_ignored()
         w.exclude_ids = self._ignored_ids()
         if self.goal is None and (self.auto_quests or self.auto_cog_grind):
+            self._status = ""
+            self._plan_note = ""
             self.goal = self._quest_goal()
+            self._plan_note = self._plan_note or self._status
         if self.goal != self._nav_goal:
             self._nav.reset()
             self._nav_goal, self._nav_act, self._lost_since = self.goal, None, None
@@ -209,7 +215,10 @@ class Agent:
         if target is None:
             self._release()
             if self.goal is None:
-                self._status = "idle (no goal)"
+                self._status = self._idle_reason()
+                if self._status != self._last_idle:
+                    self._last_idle = self._status
+                    self.say("no goal: " + self._status)
             else:
                 self._status = "waiting: target not loaded"
                 if self._lost_since is None:
@@ -473,9 +482,14 @@ class Agent:
         for entry in entries:
             if entry.quest_id in self._blocked:
                 continue
+            self._status = ""
             goal = self._entry_goal(entry)
             if goal is not None:
                 return goal
+            if self._status:
+                quest = w.quest(entry.quest_id)
+                self._status = "task %s (%s): %s" % (entry.quest_id, quest.__class__.__name__ if quest is not None else "unknown", self._status)
+                self._plan_note = self._status
         if (self.auto_quests and self.selected_quest_id is None and len(all_entries) < w.quest_carry_limit()
                 and self._pickup.can_try(len(all_entries))):
             goal = self._go_to_kind("hq")
@@ -524,6 +538,17 @@ class Agent:
         npc = self.world.npc(g[1])
         return self.world.obj_pos(npc) if npc is not None else None
 
+    def _idle_reason(self):
+        if self._plan_note:
+            return self._plan_note
+        if not (self.auto_quests or self.auto_cog_grind):
+            return "idle: turn on AUTO TASKS or COG GRIND in the bot menu"
+        if self.auto_quests and self.selected_quest_id is not None:
+            return "idle: task %s cannot be advanced right now" % self.selected_quest_id
+        if self.auto_quests:
+            return "idle: no task to work on (waiting for new tasks)"
+        return "idle: nothing to grind"
+
     def _arrive_radius(self):
         """How close counts as 'there'. Solid things (NPCs, doors, Cogs, the trolley) keep the toon a little short of their centre."""
         return {"npc": 3.0, "building": 2.8, "trolley": 3.5, "fishspot": 2.5, "tunnel": 3.0, "object": 3.0, "point": 1.5}.get(self.goal[0] if self.goal else "", 2.0)
@@ -567,7 +592,7 @@ class Agent:
                 self.say("using tunnel toward zone %s" % arrived_goal[3])
                 self._status = "changing zone"
             else:
-                self.say("tunnel is not ready")
+                self.say("tunnel is not ready: %s" % (getattr(self.world, "last_error", "") or "not in the walking state"))
                 self._status = "waiting for tunnel"
         else:
             self.say("arrived (%s)" % (arrived_goal,))
@@ -621,7 +646,7 @@ class Agent:
         if self._nav_act is None or now - self._nav_t >= 0.1:
             probe = getattr(w, "probe_free", None)
             free = probe(nav.OFFSETS, nav.LOOK) if probe else None
-            act = self._nav.decide((target[0], target[1]), w.pos(), w.heading(), free)
+            act = self._nav.decide((target[0], target[1]), w.pos(), w.heading(), free, goal_radius=radius)
             self._nav_t, self._nav_act = now, act
             if act.event:
                 self.say("nav: %s at %.0f,%.0f (%s)" % (act.event, w.pos()[0], w.pos()[1], self.goal[0]))
