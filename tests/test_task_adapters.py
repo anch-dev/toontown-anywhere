@@ -34,6 +34,8 @@ class FakeWorld:
         self.inputs, self.actions = {}, []
         self.state = "walk"
         self.quests, self.quest_objs, self.done = [], {}, set()
+        self.hood = 1000
+        self.playground = False
         self.npcs = {}                      # npc_id -> Obj(pos, npcId)
         self.npc_types = {}                 # npc_id -> NPCToons type
         self.special_zone = {}              # kind -> zone
@@ -49,9 +51,11 @@ class FakeWorld:
 
     # --- basics ---
     def ready(self): return True
-    def hp(self): return 80, 100
+    def hp(self): return getattr(self, '_hp', (80, 100))
     def pos(self): return (self.x, self.y, 0.0)
     def heading(self): return float(getattr(self, 'h', 0.0))
+    def in_playground(self): return bool(getattr(self, 'playground', False))
+    def hood_zone(self): return getattr(self, 'hood', 1000)
     def place_state(self): return self.state
     def in_dynamic_zone(self): return False
     def input_set(self, n, on): self.inputs[n] = on
@@ -64,13 +68,19 @@ class FakeWorld:
     def active_fishing_spot(self): return None
     def npc_interaction_tick(self, selected=None): return None
     def current_canonical_zone(self): return 2000
-    def navigation_goal(self, zone, avoid_zones=None): return None
+    def navigation_goal(self, zone, avoid_zones=None):
+        if zone == self.hood and not self.playground:
+            return (Obj((0, 30, 0)), 'ev-hood', self.hood)
+        return None
     def nearest_cog(self, q): return None
     def nearest_recovery_cog(self, q): return None
     def nearest_fishing_spot(self, q): return None
     def nearest_building_door(self, q): return None
     def quest_summary(self): return ""
     def tunnel_pos(self, o): return o.pos
+    def enter_tunnel(self, ev):
+        self.actions.append(("tunnel", ev))
+        return True
 
     def rel(self, x, y, z):
         dx, dy, r = x - self.x, y - self.y, math.radians(self.h)
@@ -333,6 +343,51 @@ class InteriorTests(Base):
         self.assertNotIn(("enter", "out"), self.w.actions)       # still settling in
         run(self.a, self.w, self.c, 10)
         self.assertIn(("enter", "out"), self.w.actions)
+
+
+class RestTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.lines = []                                   # the full bot log (the on-screen log only keeps the last few lines)
+        self.a = Agent(self.w, clock=self.c, log=self.lines.append)
+        self.a.auto_quests = True
+        self.a.resume()
+        self.c.t += 1.0
+        self.a.auto_cog_grind = True
+        self.w.nearest_cog = lambda q, *a: Obj((0, 25, 0))
+
+    def test_low_laff_in_a_street_heads_for_the_playground_instead_of_fighting(self):
+        self.w._hp = (8, 27)
+        run(self.a, self.w, self.c, 4)
+        self.assertTrue(any("laff low" in l for l in self.lines))
+        self.assertTrue(any("travel route" in l for l in self.lines))
+        self.assertEqual(self.a.goal[0] if self.a.goal else "tunnel", "tunnel")
+
+    def test_rests_in_the_playground_until_laff_recovers_then_works_again(self):
+        self.w.playground = True
+        self.w._hp = (8, 27)
+        run(self.a, self.w, self.c, 3)
+        self.assertIsNone(self.a.goal)
+        self.assertIn("resting", self.a._status)
+        self.w._hp = (16, 27)
+        self.c.t += 10
+        run(self.a, self.w, self.c, 2)
+        self.assertIsNone(self.a.goal)                       # 16/27 is below the 85% bar: still resting
+        self.w._hp = (24, 27)
+        run(self.a, self.w, self.c, 3)
+        self.assertTrue(any("back to work" in l for l in self.lines))
+        self.assertTrue(any("Cog grind" in l for l in self.lines))   # grinding resumes
+
+    def test_gives_up_waiting_when_laff_is_not_rising(self):
+        self.w.playground = True
+        self.w._hp = (8, 27)
+        run(self.a, self.w, self.c, 90)
+        self.assertTrue(any("not rising" in l for l in self.lines))
+        self.assertTrue(any("Cog grind" in l for l in self.lines))      # it carries on working
+
+    def test_full_laff_never_triggers_resting(self):
+        run(self.a, self.w, self.c, 3)
+        self.assertFalse(any("laff low" in l for l in self.lines))
 
 
 class StaticChecks(unittest.TestCase):

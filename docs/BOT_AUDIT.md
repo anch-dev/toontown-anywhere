@@ -85,3 +85,16 @@ handled by the stuck recoveries).
   movement control) pauses it now, and the pause message names which one.
 - **Silent idling.** With nothing to do the bot said only "idle (no goal)". It now says why (for example "task 2150 (VisitQuest): waiting for
   target NPC zone or NPC load", or "turn on AUTO TASKS or COG GRIND") and logs each change to the bot log.
+
+## Fixes from the second on-device bot log (tunnels working, battles working)
+
+The log showed the bot using tunnels, picking a Cog, fighting it with throw gags, and running at low laff. Problems found:
+- **"Walled in" after 2 seconds on far targets.** The route search stopped at a node budget and a search window that were too small for a
+  whole hood, and reported that as "sealed". The planner is now weighted A* with a wider window, returns a partial route toward the
+  closest point reached when it runs out of budget, and only calls a target walled in after the reachable area was fully searched and
+  stayed sealed for 6 seconds.
+- **The map was forgotten at every new goal.** It is kept now, and dropped only after a jump of more than 40 m (a tunnel or teleport).
+- **Hunting at 8 of 27 laff.** Below 50% laff the bot now goes to the hood's playground and waits until 85% before fighting again; if laff is
+  not rising after 75 s it carries on (the assumption that laff regenerates in playgrounds is **not verified**).
+- **Waiting 6 s on a Cog that had already vanished.** Cogs, the trolley and fishing spots are dropped after 1.5 s; NPCs and doors still
+  get 6 s to load.

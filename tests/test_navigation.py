@@ -133,6 +133,30 @@ class NavigationTests(unittest.TestCase):
         r, t, _ = navigate(Sim(walls), (0, 46), arrive=3.0)
         self.assertEqual(r, "arrived", t)
 
+    def test_big_fenced_area_with_a_distant_gap_is_not_called_walled_in(self):
+        # a playground-sized fence: the goal is just outside, right next to the start, but the only gap is ~90 m away.
+        fence = [(-50, -50, 50, -48), (-50, 48, 50, 50), (-50, -50, -48, 50), (48, -50, 50, 20), (48, 32, 50, 50)]
+        sim = Sim(fence, start=(30, 0), heading=0)
+        r, t, n = navigate(sim, (60, 0), seconds=230, arrive=3.0)
+        self.assertEqual(r, "arrived", t)
+
+    def test_long_open_walk_does_not_exhaust_the_search_budget(self):
+        r, t, n = navigate(Sim([(-5, 100, 5, 102)]), (0, 190), seconds=120, arrive=3.0)
+        self.assertEqual(r, "arrived", t)
+
+    def test_map_is_kept_across_goals_and_dropped_after_a_teleport(self):
+        c = Clock()
+        n = nav.Navigator(clock=c)
+        free = [3.0] * len(nav.OFFSETS)
+        n.decide((0, 50), (0, 0), 0.0, free)
+        known = len(n.walls)
+        self.assertGreater(known, 0)
+        n.reset(keep_map=True)
+        self.assertEqual(len(n.walls), known)
+        c.t += 1
+        n.decide((0, 50), (200, 0), 0.0, [nav.LOOK] * len(nav.OFFSETS))     # 200 m away at once: a tunnel
+        self.assertEqual(len(n.walls), 0)
+
     def test_reaching_a_point_exactly_at_the_wall_arrival_radius(self):
         sim = Sim([(-5, 10, 5, 12)])
         r, t, _ = navigate(sim, (0, 9.0), arrive=3.0)

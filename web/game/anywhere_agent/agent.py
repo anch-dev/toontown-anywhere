@@ -48,6 +48,10 @@ class Agent:
         self._lost_since = None
         self._plan_note = ""
         self._last_idle = ""
+        self._resting = False
+        self._rest_since = 0.0
+        self._rest_hp = (0, 0.0)
+        self._rest_denied_until = 0.0
 
     # ---- control surface ----
     def _emit(self, line):
@@ -209,7 +213,7 @@ class Agent:
             self.goal = self._quest_goal()
             self._plan_note = self._plan_note or self._status
         if self.goal != self._nav_goal:
-            self._nav.reset()
+            self._nav.reset(keep_map=True)
             self._nav_goal, self._nav_act, self._lost_since = self.goal, None, None
         target = self._target_pos()
         if target is None:
@@ -223,7 +227,7 @@ class Agent:
                 self._status = "waiting: target not loaded"
                 if self._lost_since is None:
                     self._lost_since = self.clock()
-                elif self.clock() - self._lost_since > 6.0:
+                elif self.clock() - self._lost_since > (1.5 if self.goal[0] in ("object", "trolley", "fishspot") else 6.0):
                     self.say("target disappeared, dropping the goal")
                     self.goal = None
             return self._draw(None)
@@ -260,10 +264,18 @@ class Agent:
                 pass
         return None
 
-    def _route_to_zone(self, zone_id):
+    def _route_to_zone(self, zone_id, fresh=False):
+        """Next tunnel toward `zone_id`. fresh=True ignores the roaming bookkeeping (going back to a place already visited is the point)."""
         current = self.world.current_canonical_zone()
-        if current is not None:
+        if current is not None and not fresh:
             self._visited_zones.add(current)
+        if fresh:
+            route = self.world.navigation_goal(zone_id, avoid_zones=set())
+            if route is None:
+                return None
+            origin, event, next_zone = route
+            self.say("travel route -> zone %s" % next_zone)
+            return ("tunnel", origin, event, next_zone)
         route = self.world.navigation_goal(zone_id, avoid_zones=self._visited_zones)
         if route is None and (not isinstance(zone_id, int) or zone_id <= 0):
             self._visited_zones = {current} if current is not None else set()
@@ -389,6 +401,9 @@ class Agent:
             if goal is None:
                 self._status = "waiting for target NPC zone or NPC load"
             return goal
+        combat = kind in ("BuildingQuest", "BuildingNewbieQuest") or kind.startswith(("Cog", "Skelecog", "VP", "CFO", "Supervisor", "Foreman"))
+        if combat and self._wants_rest():
+            return self._rest_goal()
         if kind in ("BuildingQuest", "BuildingNewbieQuest"):
             door = w.nearest_building_door(quest)
             if door is not None:
@@ -436,6 +451,8 @@ class Agent:
                         return route
                     self._status = "waiting for a fishing spot in this area"
                     return None
+                if self._wants_rest():
+                    return self._rest_goal()
                 target = w.nearest_recovery_cog(quest)
                 if target is not None:
                     self.say("recovery task -> matching Cog")
@@ -498,6 +515,11 @@ class Agent:
                 self.say("asking an HQ officer for tasks")
                 return goal
         if self.auto_cog_grind:
+            if self._wants_rest():
+                goal = self._rest_goal()
+                if goal is not None:
+                    return goal
+                return self._interior_exit()
             target = w.nearest_cog(None)
             if target is not None:
                 self.say("Cog grind -> nearest live Cog")
@@ -537,6 +559,44 @@ class Agent:
                 return None
         npc = self.world.npc(g[1])
         return self.world.obj_pos(npc) if npc is not None else None
+
+    REST_BELOW = 0.5      # go and rest in a playground below this fraction of laff
+    REST_UNTIL = 0.85    # ...and go back to work at this fraction
+
+    def _wants_rest(self):
+        w, now = self.world, self.clock()
+        hp, mx = w.hp()
+        frac = hp / float(max(1, mx))
+        if self._resting:
+            if frac >= self.REST_UNTIL or now - self._rest_since > 360.0:
+                self._resting = False
+                self.say("rested (laff %d/%d) - back to work" % (hp, mx))
+        elif frac < self.REST_BELOW and now >= self._rest_denied_until:
+            self._resting, self._rest_since, self._rest_hp = True, now, (hp, now)
+            self.say("laff low (%d/%d) - going to rest in a playground" % (hp, mx))
+        return self._resting
+
+    def _rest_goal(self):
+        """Where to go to recover: the hood's playground. In a playground, wait (and give up on waiting if laff is not rising)."""
+        w, now = self.world, self.clock()
+        hp, mx = w.hp()
+        if w.in_playground():
+            if hp > self._rest_hp[0]:
+                self._rest_hp = (hp, now)
+            elif now - self._rest_hp[1] > 75.0:
+                self._resting = False
+                self._rest_denied_until = now + 300.0
+                self.say("laff is not rising here - carrying on")
+                return None
+            self._status = "resting in the playground (laff %d/%d)" % (hp, mx)
+            self._plan_note = self._status
+            return None
+        zone = w.hood_zone()
+        goal = self._route_to_zone(zone, fresh=True) if zone else None
+        if goal is None:
+            self._status = "laff low (%d/%d): looking for a playground" % (hp, mx)
+            self._plan_note = self._status
+        return goal
 
     def _idle_reason(self):
         if self._plan_note:
@@ -598,7 +658,7 @@ class Agent:
             self.say("arrived (%s)" % (arrived_goal,))
             self._status = "arrived"
         self.goal = None
-        self._nav.reset()
+        self._nav.reset(keep_map=True)
 
     def _goal_key(self, goal):
         kind = goal[0]
@@ -630,7 +690,7 @@ class Agent:
         self._abandons = [t for t in self._abandons if now - t < 240.0] + [now]
         self.goal = None
         self._release()
-        self._nav.reset()
+        self._nav.reset(keep_map=True)
         if len(self._abandons) >= 4:
             self.pause("could not reach 4 targets in a row (%s) - please take over" % reason)
 

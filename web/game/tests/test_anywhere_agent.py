@@ -23,6 +23,8 @@ class FakeWorld:
     def hp(self): return 80, 100
     def pos(self): return (0, 0, 0)
     def heading(self): return float(getattr(self, 'h', 0.0))
+    def in_playground(self): return bool(getattr(self, 'playground', False))
+    def hood_zone(self): return getattr(self, 'hood', 1000)
     def place_state(self): return self.state
     def town_battle(self): return self.battle
     def battle_state(self): return self.battle_state_value

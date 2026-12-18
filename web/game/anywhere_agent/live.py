@@ -37,6 +37,21 @@ class World:
     def heading(self):
         return float(self.av.getH(builtins.render))
 
+    def in_playground(self):
+        """True in a hood's playground (safe zone), where toons recover laff points."""
+        try:
+            return "Playground" in type(self.place()).__name__
+        except Exception:
+            return False
+
+    def hood_zone(self):
+        """The hood id of the area the toon is in (its playground is where the bot goes to rest)."""
+        try:
+            from toontown.hood import ZoneUtil
+            return ZoneUtil.getCanonicalHoodId(self.place().getZoneId())
+        except Exception:
+            return None
+
     def probe_free(self, offsets, look):
         """How far the toon can walk before hitting a wall, for each heading offset (degrees, +left); None when probing is unavailable.
         Casts short collision segments (body width: centre plus both sides for the forward arc) against the game's wall mask."""

@@ -23,7 +23,10 @@ GIVE_UP_AFTER = 40.0  # seconds with neither new ground nor a shorter distance
 HARD_LIMIT = 240.0   # seconds on one target, whatever else happens
 MAX_RECOVERIES = 6
 REPLAN_EVERY = 0.8
-MAX_EXPANSIONS = 5000
+MAX_EXPANSIONS = 3000
+WEIGHT = 1.6         # weighted A*: a little greedier than optimal, far fewer nodes in big open areas
+PAD = 70             # cells of search window beyond the start/goal box (detours around whole buildings and fences)
+SEALED_AFTER = 6.0   # seconds of 'no route' answers before a target is called walled in
 _NEIGH = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, 1.414), (1, -1, 1.414), (-1, 1, 1.414), (-1, -1, 1.414)]
 
 
@@ -54,9 +57,11 @@ class Navigator:
         self.clock = clock
         self.reset()
 
-    def reset(self):
-        self.walls = set()
-        self.seen = set()
+    def reset(self, keep_map=False):
+        if not keep_map or not hasattr(self, "walls"):
+            self.walls = set()
+            self.seen = set()
+            self._last_pos = None
         self._anchor = None
         self._anchor_t = 0.0
         self._maneuver = None
@@ -68,6 +73,7 @@ class Navigator:
         self._path = None
         self._path_t = -99.0
         self._nopath = 0
+        self._nopath_t = None
         self._flip = 1
         self.side = 0
 
@@ -89,13 +95,14 @@ class Navigator:
         self.walls.discard(_cell(pos[0], pos[1]))
 
     def _plan(self, start, goal, radius=2.0):
-        """A* over the learned map; unexplored cells count as open. Returns a list of cells or None when sealed in.
-        The route ends once it is within `radius` of the goal, and walls within a little more than that of the goal are ignored:
-        tunnel mouths, doors and NPCs sit inside or against solid geometry, so the goal point itself is often 'walled in'."""
+        """A* over the learned map; unexplored cells count as open.
+        Returns (path, status): status is "ok", "partial" (search budget ran out: path leads to the closest point reached) or "sealed"
+        (the whole reachable area was searched and the goal is not in it). The route ends once it is within `radius` of the goal, and
+        walls within a little more than that of the goal are ignored: tunnel mouths, doors and NPCs sit inside or against solid
+        geometry, so the goal point itself is often 'walled in'."""
         sc, gc = _cell(*start), _cell(*goal)
-        pad = 30
-        x0, x1 = min(sc[0], gc[0]) - pad, max(sc[0], gc[0]) + pad
-        y0, y1 = min(sc[1], gc[1]) - pad, max(sc[1], gc[1]) + pad
+        x0, x1 = min(sc[0], gc[0]) - PAD, max(sc[0], gc[0]) + PAD
+        y0, y1 = min(sc[1], gc[1]) - PAD, max(sc[1], gc[1]) + PAD
         reach = radius + 1.5
         span = int(math.ceil(reach / CELL))
         near_goal = {(gc[0] + i, gc[1] + j) for i in range(-span, span + 1) for j in range(-span, span + 1)
@@ -110,38 +117,57 @@ class Navigator:
             # stay off walls a little: cells next to a known wall cost more but stay usable (doorways must work)
             for di, dj, _ in _NEIGH:
                 if (c[0] + di, c[1] + dj) in walls:
-                    return 1.5
+                    return 1.0
             return 0.0
 
-        openq = [(0.0, 0.0, sc)]
+        def h(c):
+            return math.hypot(c[0] - gc[0], c[1] - gc[1]) * WEIGHT
+
+        openq = [(h(sc), 0.0, sc)]
         g = {sc: 0.0}
         came = {}
         n = 0
-        while openq and n < MAX_EXPANSIONS:
+        best = (h(sc), sc)
+        clipped = False
+        while openq:
             _, gcost, cur = heapq.heappop(openq)
             if gcost > g.get(cur, 1e18):
                 continue
             n += 1
+            hc = h(cur)
+            if hc < best[0]:
+                best = (hc, cur)
             if cur == gc or math.hypot(cur[0] - gc[0], cur[1] - gc[1]) * CELL <= done_r:
-                path = [cur]
-                while cur in came:
-                    cur = came[cur]
-                    path.append(cur)
-                path.reverse()
-                return path
+                return self._unwind(came, cur), "ok"
+            if n >= MAX_EXPANSIONS:
+                break
             for di, dj, w in _NEIGH:
                 nb = (cur[0] + di, cur[1] + dj)
-                if not (x0 <= nb[0] <= x1 and y0 <= nb[1] <= y1) or not passable(nb):
+                if not (x0 <= nb[0] <= x1 and y0 <= nb[1] <= y1):
+                    clipped = True
+                    continue
+                if not passable(nb):
                     continue
                 if di and dj and not (passable((cur[0] + di, cur[1])) and passable((cur[0], cur[1] + dj))):
                     continue                                    # no squeezing diagonally between two wall corners
-                step = w * (1.0 if nb in self.seen else 1.25) + penalty(nb)
-                ng = gcost + step
+                ng = gcost + w * (1.0 if nb in self.seen else 1.1) + penalty(nb)
                 if ng < g.get(nb, 1e18):
                     g[nb] = ng
                     came[nb] = cur
-                    heapq.heappush(openq, (ng + math.hypot(nb[0] - gc[0], nb[1] - gc[1]), ng, nb))
-        return None
+                    heapq.heappush(openq, (ng + h(nb), ng, nb))
+        if n >= MAX_EXPANSIONS or clipped:
+            # not proven sealed: head for the closest point reached and keep exploring from there
+            return (self._unwind(came, best[1]) if best[1] != sc else None), "partial"
+        return None, "sealed"
+
+    @staticmethod
+    def _unwind(came, cur):
+        path = [cur]
+        while cur in came:
+            cur = came[cur]
+            path.append(cur)
+        path.reverse()
+        return path
 
     def _line_free(self, a, b):
         dist = math.dist(a, b)
@@ -201,6 +227,12 @@ class Navigator:
         if now - self._best_t > GIVE_UP_AFTER or now - self._t0 > HARD_LIMIT:
             return Action(status="cannot get closer", event="no progress for %ds" % min(GIVE_UP_AFTER, now - self._best_t), give_up=True)
 
+        if self._last_pos is not None and math.dist(pos, self._last_pos) > 40.0:
+            self.walls, self.seen = set(), set()           # a tunnel or teleport: the old map no longer applies
+            self._path_t = -99.0
+        self._last_pos = pos
+        if len(self.walls) > 6000:
+            self.walls, self.seen = set(), set()
         self._learn(pos, heading, free)
 
         if self._maneuver is not None:
@@ -228,12 +260,14 @@ class Navigator:
 
         if now - self._path_t > REPLAN_EVERY:
             self._path_t = now
-            self._path = self._plan(pos, goal, goal_radius)
-            if self._path is None:
+            self._path, verdict = self._plan(pos, goal, goal_radius)
+            if verdict == "sealed":
                 self._nopath += 1
+                if self._nopath_t is None:
+                    self._nopath_t = now
             else:
-                self._nopath = 0
-        if self._path is None and self._nopath >= 3:
+                self._nopath, self._nopath_t = 0, None
+        if self._path is None and self._nopath >= 4 and self._nopath_t is not None and now - self._nopath_t >= SEALED_AFTER:
             return Action(status="no route", event="the target is walled in as far as I can tell", give_up=True)
 
         wp = self._waypoint(pos, goal)
