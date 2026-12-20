@@ -3,6 +3,12 @@ unreachable targets instead of freezing."""
 import math
 import sys
 import unittest
+
+sys_path_fix = None
+try:
+    import seeded  # noqa: F401
+except ImportError:
+    from tests import seeded  # noqa: F401
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "web" / "game"))

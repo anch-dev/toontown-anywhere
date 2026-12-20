@@ -30,9 +30,14 @@ class DiagnosticsBridgeTests(unittest.TestCase):
         self.assertIn('containsString:@"[bot]"', m)
         self.assertIn("log=print", read("web/game/anywhere_agent/boot.py"))
 
-    def test_share_button_is_the_last_thing_in_the_menu(self):
+    def test_share_button_is_at_the_bottom_of_the_menu_on_every_tab(self):
         hud = read("web/game/anywhere_agent/hud.py")
-        self.assertGreater(hud.index("SHARE DIAGNOSTIC LOG"), hud.index('self._label("ACTIVITY"'))
+        build = hud[hud.index("    def _build_menu"):hud.index("    def _build_control")]
+        # created after every tab's content, and parented to the panel itself (not to a tab frame), so it is visible on all tabs
+        self.assertGreater(build.index("SHARE DIAGNOSTIC LOG"), build.index('self._build_log(self._tab_frames["LOG"])'))
+        line = [l for l in build.splitlines() if "SHARE DIAGNOSTIC LOG" in l][0]
+        self.assertNotIn("_tab_frames", line)
+        self.assertIn("-0.88", line)                                    # the lowest row of the panel
 
 
 if __name__ == "__main__":

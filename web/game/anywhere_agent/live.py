@@ -380,6 +380,80 @@ class World:
         except Exception:
             return None
 
+    def zone_name(self, zone):
+        try:
+            from toontown.toonbase import TTLocalizer
+            n = TTLocalizer.GlobalStreetNames.get(zone)
+            if n:
+                return n[-1] if isinstance(n, (tuple, list)) else str(n)
+        except Exception:
+            pass
+        return "zone %s" % zone
+
+    def tunnel_exits(self):
+        """Tunnels visible from here: [{'origin', 'event', 'zone' (where it leads), 'dist'}], the same nodes the router uses."""
+        out = []
+        try:
+            from toontown.hood import ZoneUtil
+            current = ZoneUtil.getCanonicalZoneId(self.place().getZoneId())
+            here = self.pos()
+            matches = builtins.render.findAllMatches("**/toph_*")
+            for i in range(matches.getNumPaths()):
+                origin = matches.getPath(i)
+                parts = origin.getName().split("_")
+                if len(parts) < 3:
+                    continue
+                try:
+                    dest = ZoneUtil.getCanonicalZoneId(int(parts[2]))
+                except Exception:
+                    continue
+                if dest == current:
+                    continue
+                p = origin.getPos(builtins.render)
+                out.append({"origin": origin, "event": "entertunnel_trigger_" + parts[1] + "_" + parts[2], "zone": dest,
+                            "dist": ((p[0] - here[0]) ** 2 + (p[1] - here[1]) ** 2) ** 0.5})
+        except Exception:
+            pass
+        return out
+
+    def scan_cogs(self):
+        """Every Cog loaded in this zone: [{'name', 'dept', 'level', 'skele'}] (the map keeps these so tasks can find them later)."""
+        out = []
+        try:
+            from toontown.suit import SuitDNA
+            for suit in self.objects("DistributedSuit"):
+                name = _g(_g(suit, "dna"), "name")
+                if not name or (_g(suit, "currHP", 1) or 0) <= 0:
+                    continue
+                fn = _g(suit, "getActualLevel")
+                out.append({"name": name, "dept": SuitDNA.getSuitDept(name), "level": int(fn() if callable(fn) else _g(suit, "level", 1)),
+                            "skele": bool(_g(suit, "isSkeleton", 0))})
+        except Exception:
+            pass
+        return out
+
+    def cog_matcher(self, quest):
+        """What a task wants, in a form the map can test against remembered sightings: zone_ok(zone), spec, a search key and a label."""
+        spec, zone_ok, key, label = {}, (lambda z: True), "cog:any", "any Cog"
+        try:
+            from toontown.quest import Quests
+            if quest is not None:
+                ctype = quest.getCogType() if hasattr(quest, "getCogType") else Quests.Any
+                if ctype is not Quests.Any and ctype != Quests.Any:
+                    spec["type"] = ctype
+                lvl = quest.getCogLevel() if hasattr(quest, "getCogLevel") else 1
+                if lvl and lvl > 1:
+                    spec["min_level"] = lvl
+                if quest.__class__.__name__.startswith("Skelecog"):
+                    spec["skele"] = True
+                if hasattr(quest, "isLocationMatch"):
+                    zone_ok = quest.isLocationMatch
+                key = "cog:%s:%s:%s" % (spec.get("type", "*"), spec.get("min_level", 1), int(bool(spec.get("skele"))))
+                label = "%s%s Cog" % ("skele" if spec.get("skele") else "", spec.get("type", "any"))
+        except Exception:
+            pass
+        return {"spec": spec, "zone_ok": zone_ok, "key": key, "label": label}
+
     def navigation_goal(self, target_zone, avoid_zones=None):
         """Pick the next link tunnel toward a quest zone, or roam to an unvisited zone for Anywhere tasks."""
         try:
@@ -731,6 +805,47 @@ class World:
         except Exception:
             return None
 
+    def gag_stats(self):
+        """Every attack gag with the real numbers for this toon: stock, damage at the toon's experience (organic bonus included),
+        accuracy and whether it hits every Cog. Straight from ToontownBattleGlobals, so it matches what the battle will do."""
+        from anywhere_agent.gagpick import ATTACK_TRACKS, Gag
+        out = []
+        try:
+            from toontown.toonbase import ToontownBattleGlobals as BG
+            av = self.av
+            for track in ATTACK_TRACKS:
+                try:
+                    exp = av.experience.getExp(track)
+                except Exception:
+                    exp = 0
+                for level in range(BG.MAX_LEVEL_INDEX + 1):
+                    count = self.num_item(track, level)
+                    if count <= 0:
+                        continue
+                    try:
+                        organic = bool(av.checkGagBonus(track, level))
+                    except Exception:
+                        organic = False
+                    dmg = BG.getAvPropDamage(track, level, exp, organic)
+                    out.append(Gag(track, level, count, int(dmg), int(BG.AvPropAccuracy[track][level]), bool(BG.isGroup(track, level))))
+        except Exception:
+            pass
+        return out
+
+    def gag_name(self, track, level):
+        try:
+            from toontown.toonbase import TTLocalizer
+            return TTLocalizer.BattleGlobalAvPropStrings[track][level]
+        except Exception:
+            return "track %d level %d" % (track, level)
+
+    def gag_track_name(self, track):
+        try:
+            from toontown.toonbase import TTLocalizer
+            return TTLocalizer.BattleGlobalTracks[track]
+        except Exception:
+            return "track %d" % track
+
     def num_item(self, track, level):
         try:
             return self.av.inventory.numItem(track, level)
@@ -757,8 +872,35 @@ class World:
         return None
 
     def obj_pos(self, o):
-        p = o.getPos(builtins.render)
+        try:
+            p = o.getPos(builtins.render)
+        except Exception:
+            p = o.nodePath.getPos(builtins.render)       # distributed objects such as treasures keep their model in .nodePath
         return (p[0], p[1], p[2])
+
+    def nearest_treasure(self):
+        """Nearest laff treasure lying in the playground (DistributedTreasure subclasses; walking into one heals the toon)."""
+        try:
+            here, choices = self.pos(), []
+            for o in list(builtins.base.cr.doId2do.values()):
+                if not type(o).__name__.endswith("Treasure"):
+                    continue
+                np_ = _g(o, "nodePath")
+                if np_ is None or np_.isEmpty():
+                    continue
+                p = self.obj_pos(o)
+                choices.append((sum((p[i] - here[i]) ** 2 for i in range(3)), o))
+            return self._pick(choices)
+        except Exception:
+            return None
+
+    def grab_treasure(self, treasure):
+        """The same call the treasure's collision sphere makes."""
+        try:
+            treasure.handleEnterSphere(None)
+            return True
+        except Exception:
+            return False
 
     # ---- input ----
     def input_set(self, name, on):

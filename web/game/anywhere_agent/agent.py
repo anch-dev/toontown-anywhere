@@ -3,7 +3,7 @@ import math
 import time
 from collections import deque
 
-from anywhere_agent import activities, battle_choice, gags, nav, quest_view, turnin
+from anywhere_agent import activities, battle_choice, gagpick, gags, nav, quest_view, steer, turnin, worldmap
 from anywhere_agent.stuck import StuckDetector
 from anywhere_agent.takeover import HumanGuard
 
@@ -11,8 +11,22 @@ CTRL = ("forward", "turnLeft", "turnRight")
 
 
 class Agent:
-    def __init__(self, world, hud=None, clock=time.monotonic, low_hp_frac=0.3, log=None):
+    def __init__(self, world, hud=None, clock=time.monotonic, low_hp_frac=0.3, log=None, store=None, rng=None, wall=None):
         self.world, self.hud, self.clock = world, hud, clock
+        self.store = store                 # persistent settings (browser localStorage in the game)
+        self.gag_prefs = gagpick.GagPrefs.from_dict(store.load("gag_prefs") if store else None)
+        self._pending_target = None
+        self._wall = wall or time.time      # wall-clock seconds: sightings must stay comparable across sessions
+        self.map = worldmap.WorldMap.from_dict(store.load("map") if store else None)
+        self._scan_zone, self._scan_at, self._saved_at = None, -99.0, 0.0
+        self.verbose = bool(store.load("verbose", True)) if store else True
+        self._vbucket = deque(maxlen=60)
+        self._vdropped = 0
+        self.stats = {"battles": 0, "attacks": 0, "tunnels": 0, "treasures": 0, "giveups": 0, "turnins": 0}
+        self._started = self.clock()
+        self._stats_at = self.clock()
+        self._last_nav_status = ""
+        self._was_battle = False
         self._sink = log                   # called with each diagnostic line (the app's shareable log); None in tests
         self._last_line = ("", -99.0)
         self._beat_at = 0.0
@@ -40,6 +54,7 @@ class Agent:
         self._wait = activities.Waiter(480.0, clock)   # time spent in a state the bot cannot act in (loading, minigame...)
         self._interior_since = None
         self._nav = nav.Navigator(clock)
+        self._steer = steer.Humanizer(clock, rng=rng)
         self._nav_goal = None
         self._nav_act = None
         self._nav_t = -1.0
@@ -60,6 +75,22 @@ class Agent:
                 self._sink("[bot] " + line)
             except Exception:
                 pass
+
+    def vlog(self, cat, msg):
+        """Verbose diagnostics (always written to the shareable bot log while verbose is on; never shown on screen). Rate limited."""
+        if not self.verbose or self._sink is None:
+            return
+        now = self.clock()
+        while self._vbucket and now - self._vbucket[0] > 10.0:
+            self._vbucket.popleft()
+        if len(self._vbucket) >= 45:
+            self._vdropped += 1
+            return
+        self._vbucket.append(now)
+        if self._vdropped:
+            self._emit("(%d verbose lines dropped: too many at once)" % self._vdropped)
+            self._vdropped = 0
+        self._emit("%s: %s" % (cat, msg))
 
     def say(self, msg):
         self.log.append(msg)
@@ -126,6 +157,89 @@ class Agent:
         self.goal = None
         self.say("Task selection: " + (str(self.selected_quest_id) if self.selected_quest_id is not None else "all active tasks"))
 
+    # ---- menu summaries ----
+    def status_summary(self):
+        w = self.world
+        try:
+            hp, mx = w.hp()
+            zone = w.current_canonical_zone()
+            here = "%s (zone %s)" % (self.map.names.get(zone, "?"), zone) if zone is not None else "?"
+        except Exception:
+            hp, mx, here = 0, 0, "?"
+        goal = self.goal[0] if self.goal else "none"
+        full = int(10 * hp / float(max(1, mx)))
+        bar = "#" * full + "-" * (10 - full)
+        lines = ["PAUSED" if self.paused else "RUNNING", "Laff [%s] %d/%d%s" % (bar, hp, mx, "  (resting)" if self._resting else ""),
+                 "Here: %s" % here, "Goal: %s" % goal, "Doing: %s" % (self._status or "-")]
+        if self._plan_note:
+            lines.append("Plan: %s" % self._plan_note)
+        return "\n".join(lines)
+
+    def session_summary(self):
+        s = self.stats
+        mins = int((self.clock() - self._started) // 60)
+        return "Running %d min\nBattles %d  |  gags thrown %d\nTunnels %d  |  treasures %d  |  turn-ins %d\nTargets given up %d  |  zones known %d" % (
+            mins, s["battles"], s["attacks"], s["tunnels"], s["treasures"], s["turnins"], s["giveups"], len(self.map.zones))
+
+    def gag_summary(self):
+        p = self.gag_prefs
+        w = self.world
+        tn = w.gag_track_name if hasattr(w, "gag_track_name") else (lambda t: str(t))
+        lines = ["Strategy: %s   Top gag reserve: %s" % (p.mode, "on" if p.reserve_uber else "off"),
+                 "Order: %s" % " > ".join(tn(t) for t in p.order if t in p.enabled),
+                 "Training: %s" % ("nothing" if p.train is None else tn(p.train))]
+        try:
+            by = {}
+            for g in (w.gag_stats() if hasattr(w, "gag_stats") else []):
+                by.setdefault(g.track, []).append("L%d x%d" % (g.level, g.count))
+            for t in sorted(by):
+                lines.append("%s: %s" % (tn(t), " ".join(by[t])))
+        except Exception:
+            pass
+        return "\n".join(lines)
+
+    def map_summary(self):
+        w = self.world
+        zone = w.current_canonical_zone() if hasattr(w, "current_canonical_zone") else None
+        now = self._wall()
+        out = ["In: %s (zone %s)" % (self.map.names.get(zone, "?"), zone),
+               "Known: %d zones, %d streets, %d tunnel links" % (len(self.map.zones), len(self.map.known_streets()), sum(len(v) for v in self.map.edges.values()) // 2)]
+        rows = []
+        for z in self.map.known_streets():
+            info = self.map.zones.get(z)
+            if not info or info["t"] is None:
+                rows.append((9e9, "%s: not scanned" % self.map.names.get(z, z)))
+                continue
+            by = {}
+            for c in info["c"]:
+                by[c[1]] = by.get(c[1], 0) + 1
+            rows.append((now - info["t"], "%s: %ds ago, %d Cog(s) %s" % (self.map.names.get(z, z), now - info["t"], len(info["c"]), by or "")))
+        for _, r in sorted(rows)[:9]:
+            out.append(r)
+        if self._plan_note:
+            out.append("Search: %s" % self._plan_note)
+        return "\n".join(out)
+
+    def toggle_verbose(self):
+        self.verbose = not self.verbose
+        if self.store:
+            self.store.save("verbose", self.verbose)
+        self.say("verbose logging %s" % ("on" if self.verbose else "off"))
+
+    def scan_now(self):
+        self._scan_at = -99.0
+        try:
+            self._scan_tick()
+            self.say("scanned this zone")
+        except Exception as e:
+            self.say("scan failed: %r" % (e,))
+
+    def forget_map(self):
+        self.map = worldmap.WorldMap()
+        if self.store:
+            self.store.save("map", self.map.to_dict())
+        self.say("forgot the learned map")
+
     def activity_summary(self):
         last = self.log[-1] if self.log else "No recent activity"
         blocked = "; ".join("task %s: %s" % kv for kv in list(self._blocked.items())[:2])
@@ -156,6 +270,7 @@ class Agent:
     def _release(self):
         for n in list(self.held):
             self._hold(n, False)
+        self._steer.reset()
 
     # ---- tick ----
     def tick(self):
@@ -170,7 +285,12 @@ class Agent:
             self._status = "PAUSED"
             return self._draw(None)
         state = w.place_state()
+        self._stats_tick()
         if state == "battle":
+            if not self._was_battle:
+                self.stats["battles"] += 1
+                self.vlog("battle", "battle started (laff %d/%d)" % w.hp())
+            self._was_battle = True
             self._release()
             if self.auto_battle:
                 self._battle_tick()
@@ -178,6 +298,9 @@ class Agent:
             else:
                 self._status = "BATTLE (MANUAL)"
             return self._draw(None)
+        if self._was_battle:
+            self.vlog("battle", "battle over (laff %d/%d)" % w.hp())
+        self._was_battle = False
         self._battle_seen = None
         if self._purchase is not None and state == "purchase":
             self._release()
@@ -200,6 +323,7 @@ class Agent:
                 self.pause("stuck waiting in state %r for over %d minutes - please take over" % (state, self._wait.limit // 60))
             return self._draw(None)
         self._wait.reset()
+        self._scan_tick()
         if w.in_toon_interior():
             if self._interior_since is None:
                 self._interior_since = self.clock()
@@ -213,6 +337,7 @@ class Agent:
             self.goal = self._quest_goal()
             self._plan_note = self._plan_note or self._status
         if self.goal != self._nav_goal:
+            self.vlog("plan", "goal %s -> %s (%s)" % (self._nav_goal[0] if self._nav_goal else "none", self.goal[0] if self.goal else "none", self._plan_note or self._status or "-"))
             self._nav.reset(keep_map=True)
             self._nav_goal, self._nav_act, self._lost_since = self.goal, None, None
         target = self._target_pos()
@@ -227,7 +352,7 @@ class Agent:
                 self._status = "waiting: target not loaded"
                 if self._lost_since is None:
                     self._lost_since = self.clock()
-                elif self.clock() - self._lost_since > (1.5 if self.goal[0] in ("object", "trolley", "fishspot") else 6.0):
+                elif self.clock() - self._lost_since > (1.5 if self.goal[0] in ("object", "trolley", "fishspot", "treasure") else 6.0):
                     self.say("target disappeared, dropping the goal")
                     self.goal = None
             return self._draw(None)
@@ -286,6 +411,86 @@ class Agent:
         self._visited_zones.add(next_zone)
         self.say("travel route -> zone %s" % next_zone)
         return ("tunnel", origin, event, next_zone)
+
+    # ---- map: scanning and searching ----
+    def _stats_tick(self):
+        """A one-line session summary in the log every minute, so a shared log shows what the bot did overall."""
+        now = self.clock()
+        if self._sink is None or self.paused or now - self._stats_at < 60.0:
+            return
+        self._stats_at = now
+        self.vlog("stats", self.session_summary().replace("\n", " | "))
+
+    def _scan_tick(self):
+        """Learn the zone the toon is in (tunnels and Cogs) when it enters it and every few seconds after; save the map now and then."""
+        w = self.world
+        zone = w.current_canonical_zone() if hasattr(w, "current_canonical_zone") else None
+        if zone is None:
+            return
+        now = self._wall()
+        changed = zone != self._scan_zone
+        if not changed and now - self._scan_at < 6.0:
+            return
+        self._scan_zone, self._scan_at = zone, now
+        exits = [e["zone"] for e in w.tunnel_exits()] if hasattr(w, "tunnel_exits") else []
+        cogs = w.scan_cogs() if hasattr(w, "scan_cogs") and worldmap.is_street(zone) else []
+        name = w.zone_name(zone) if hasattr(w, "zone_name") else str(zone)
+        self.map.observe(zone, exits, cogs, now, name)
+        if changed:
+            by = {}
+            for c in cogs:
+                by[c["dept"]] = by.get(c["dept"], 0) + 1
+            self.vlog("map", "entered %s (zone %s): %d Cog(s) in view %s; tunnels lead to %s; %d zones known" % (
+                name, zone, len(cogs), by or "", sorted(set(exits)) or "none seen", len(self.map.zones)))
+        if self.store and self.map.dirty and now - self._saved_at > 30.0:
+            self._saved_at = now
+            self.map.dirty = False
+            self.store.save("map", self.map.to_dict())
+
+    def _travel_to(self, zone):
+        """A tunnel goal toward `zone`: over the learned links when they reach it, else the hub-and-spoke router."""
+        w = self.world
+        cur = w.current_canonical_zone()
+        hop = self.map.next_hop(cur, zone) if cur is not None else None
+        if hop is not None and hasattr(w, "tunnel_exits"):
+            exits = [e for e in w.tunnel_exits() if e["zone"] == hop]
+            if exits:
+                e = min(exits, key=lambda e: e["dist"])
+                self.say("travel route -> zone %s (via %s)" % (hop, zone))
+                return ("tunnel", e["origin"], e["event"], hop)
+        return self._route_to_zone(zone, fresh=True)
+
+    def _search_for(self, key, zone_ok, sight_match, dept, min_level, label):
+        """No match in this street: pick the most promising other street (recent sighting, else unexplored, else stale) and head there."""
+        w = self.world
+        cur = w.current_canonical_zone()
+        now = self._wall()
+        if cur is not None:
+            self.map.note(cur, key, False, now)
+        cands = self.map.candidates(cur, now, zone_ok=zone_ok, sight_match=sight_match, note_key=key, dept=dept, min_level=min_level)
+        self.vlog("search", "%s: %d candidate street(s) %s" % (label, len(cands), [(z, p) for z, p, _ in cands[:5]]))
+        for zone, prio, why in cands[:8]:
+            if prio == 9:
+                break                                       # everything left was just checked: wait for Cogs to spawn instead of shuttling
+            goal = self._travel_to(zone)
+            if goal is not None:
+                self.say("searching for %s in %s: %s" % (label, self.map.names.get(zone, zone), why))
+                return goal
+        if cands and cands[0][1] == 9:
+            self._status = "searched every known street for %s; waiting for some to appear" % label
+        return None
+
+    def _search_cogs(self, quest):
+        w = self.world
+        m = w.cog_matcher(quest) if hasattr(w, "cog_matcher") else None
+        if m is None:
+            return None
+        spec = m["spec"]
+        dept = spec.get("type") if spec.get("type") in ("c", "l", "m", "s") else None
+        goal = self._search_for(m["key"], m["zone_ok"], lambda s: worldmap.cog_matches(spec, s), dept, spec.get("min_level", 1), m["label"])
+        if goal is None and not self._status:
+            self._status = "no known street has a %s yet; exploring" % m["label"]
+        return goal
 
     # ---- task planning ----
     def _block(self, quest_id, reason):
@@ -373,11 +578,13 @@ class Agent:
         if trolley is not None:
             self.say("minigame task -> trolley")
             return ("trolley", trolley)
-        route = self._route_to_zone(None)
-        if route is not None:
-            self._status = "roaming to find a trolley"
-            return route
-        self._status = "waiting for a trolley (go to a playground)"
+        if not w.in_playground():
+            zone = w.hood_zone()
+            route = self._route_to_zone(zone, fresh=True) if zone else None
+            if route is not None:
+                self._status = "heading to the playground for the trolley"
+                return route
+        self._status = "no trolley in this playground"
         return None
 
     def _entry_goal(self, entry):
@@ -386,6 +593,7 @@ class Agent:
         if w.complete(entry) and entry.to_npc is not None:
             goal = self._go_to_turnin(entry.to_npc)
             if goal is not None:
+                self.stats["turnins"] += 1
                 self.say("task complete -> turn in")
                 return goal
             self._status = "waiting for task turn-in NPC"
@@ -409,10 +617,10 @@ class Agent:
             if door is not None:
                 self.say("building task -> matching building")
                 return ("building", door)
-            route = self._route_to_zone(quest.getLocation())
+            route = self._search_for("bldg:%s" % entry.quest_id, getattr(quest, "isLocationMatch", lambda z: True), None, None, 1, "a matching Cog building")
             if route is not None:
                 return route
-            self._status = "waiting for matching building in this street"
+            self._status = self._status or "waiting for matching building in this street"
             return None
         if kind == "DeliverGagQuest":
             return self._gag_goal(entry, quest)
@@ -433,10 +641,10 @@ class Agent:
             if target is not None:
                 self.say("task target -> matching Cog")
                 return ("object", target)
-            route = self._route_to_zone(quest.getLocation())
+            route = self._search_cogs(quest)
             if route is not None:
                 return route
-            self._status = "waiting for matching Cog in this street"
+            self._status = self._status or "waiting for matching Cog in this street"
             return None
         if kind == "RecoverItemQuest":
             try:
@@ -457,10 +665,10 @@ class Agent:
                 if target is not None:
                     self.say("recovery task -> matching Cog")
                     return ("object", target)
-                route = self._route_to_zone(quest.getLocation())
+                route = self._search_cogs(quest)
                 if route is not None:
                     return route
-                self._status = "waiting for matching recovery Cogs"
+                self._status = self._status or "waiting for matching recovery Cogs"
             except Exception:
                 self._status = "recovery task adapter unavailable"
             return None
@@ -524,11 +732,11 @@ class Agent:
             if target is not None:
                 self.say("Cog grind -> nearest live Cog")
                 return ("object", target)
-            route = self._route_to_zone(None)
+            route = self._search_cogs(None)
             if route is not None:
-                self._status = "roaming to find Cogs"
+                self._status = "searching streets for Cogs"
                 return route
-            self._status = "waiting for a live Cog in this area"
+            self._status = self._status or "waiting for a live Cog in this area"
         return self._interior_exit()
 
     def _target_pos(self):
@@ -537,7 +745,7 @@ class Agent:
             return None
         if g[0] == "point":
             return (g[1], g[2], g[3])
-        if g[0] in ("object", "trolley"):
+        if g[0] in ("object", "trolley", "treasure"):
             try:
                 return self.world.obj_pos(g[1])
             except Exception:
@@ -583,6 +791,11 @@ class Agent:
         if w.in_playground():
             if hp > self._rest_hp[0]:
                 self._rest_hp = (hp, now)
+            treasure = w.nearest_treasure() if hasattr(w, "nearest_treasure") else None
+            if treasure is not None and hp < mx:
+                self._rest_hp = (self._rest_hp[0], now)          # heading for a treasure counts as making progress
+                self.say("laff %d/%d -> collecting a treasure" % (hp, mx))
+                return ("treasure", treasure)
             elif now - self._rest_hp[1] > 75.0:
                 self._resting = False
                 self._rest_denied_until = now + 300.0
@@ -611,7 +824,7 @@ class Agent:
 
     def _arrive_radius(self):
         """How close counts as 'there'. Solid things (NPCs, doors, Cogs, the trolley) keep the toon a little short of their centre."""
-        return {"npc": 3.0, "building": 2.8, "trolley": 3.5, "fishspot": 2.5, "tunnel": 3.0, "object": 3.0, "point": 1.5}.get(self.goal[0] if self.goal else "", 2.0)
+        return {"npc": 3.0, "building": 2.8, "trolley": 3.5, "fishspot": 2.5, "tunnel": 3.0, "object": 3.0, "treasure": 1.2, "point": 1.5}.get(self.goal[0] if self.goal else "", 2.0)
 
     def _arrive(self):
         self._release()
@@ -632,6 +845,10 @@ class Agent:
             else:
                 self.say("building door is not ready")
                 self._status = "waiting for building door"
+        elif arrived_goal and arrived_goal[0] == "treasure":
+            self.world.grab_treasure(arrived_goal[1])
+            self.stats["treasures"] += 1
+            self.say("collected a treasure")
         elif arrived_goal and arrived_goal[0] == "trolley":
             if self.world.board_trolley(arrived_goal[1]):
                 self.say("boarding the trolley")
@@ -649,6 +866,7 @@ class Agent:
                 self._status = "waiting for fishing spot"
         elif arrived_goal and arrived_goal[0] == "tunnel":
             if self.world.enter_tunnel(arrived_goal[2]):
+                self.stats["tunnels"] += 1
                 self.say("using tunnel toward zone %s" % arrived_goal[3])
                 self._status = "changing zone"
             else:
@@ -662,7 +880,7 @@ class Agent:
 
     def _goal_key(self, goal):
         kind = goal[0]
-        if kind in ("object", "building", "trolley", "fishspot"):
+        if kind in ("object", "building", "trolley", "fishspot", "treasure"):
             return (kind, id(goal[1]))
         if kind == "npc":
             return ("npc", goal[1])
@@ -679,13 +897,14 @@ class Agent:
             del self._ignored[k]
 
     def _ignored_ids(self):
-        return frozenset(k[1] for k in self._ignored if k[0] in ("object", "building", "trolley", "fishspot"))
+        return frozenset(k[1] for k in self._ignored if k[0] in ("object", "building", "trolley", "fishspot", "treasure"))
 
     def _abandon(self, reason):
         now = self.clock()
         goal = self.goal
         if goal is not None:
             self._ignored[self._goal_key(goal)] = now + 120.0
+        self.stats["giveups"] += 1
         self.say("giving up on %s: %s" % (goal[0] if goal else "goal", reason))
         self._abandons = [t for t in self._abandons if now - t < 240.0] + [now]
         self.goal = None
@@ -708,6 +927,9 @@ class Agent:
             free = probe(nav.OFFSETS, nav.LOOK) if probe else None
             act = self._nav.decide((target[0], target[1]), w.pos(), w.heading(), free, goal_radius=radius)
             self._nav_t, self._nav_act = now, act
+            if act.status != self._last_nav_status:
+                self._last_nav_status = act.status
+                self.vlog("nav", "%s at %.0f,%.0f toward %s, %.0fm to go" % (act.status or "walking", w.pos()[0], w.pos()[1], self.goal[0], dist))
             if act.event:
                 self.say("nav: %s at %.0f,%.0f (%s)" % (act.event, w.pos()[0], w.pos()[1], self.goal[0]))
             if act.give_up:
@@ -717,11 +939,72 @@ class Agent:
                     self._abandon(act.event or "unreachable")
                 return
         act = self._nav_act
-        self._hold("turnLeft", act.left)
-        self._hold("turnRight", act.right)
-        self._hold("forward", act.forward)
-        self._hold("reverse", act.reverse)
+        left, right, fwd, rev = self._steer.apply(act)
+        self._nav.note_motion(fwd or rev, w.pos())
+        self._hold("turnLeft", left)
+        self._hold("turnRight", right)
+        self._hold("forward", fwd)
+        self._hold("reverse", rev)
         self._status = "%s %.0fm" % (act.status or "walking", dist)
+
+    # ---- gag preferences (saved) ----
+    def _save_prefs(self):
+        if self.store:
+            self.store.save("gag_prefs", self.gag_prefs.to_dict())
+
+    def _prefs_changed(self, **changes):
+        d = self.gag_prefs.to_dict()
+        d.update(changes)
+        self.gag_prefs = gagpick.GagPrefs.from_dict(d)
+        self._save_prefs()
+
+    def set_gag_mode(self, mode):
+        self._prefs_changed(mode=mode)
+        self.say("gag strategy: %s" % self.gag_prefs.mode)
+
+    def toggle_gag_track(self, track):
+        enabled = set(self.gag_prefs.enabled)
+        enabled.symmetric_difference_update({track})
+        if not enabled:
+            enabled = {track}              # never switch every attack track off
+        self._prefs_changed(enabled=sorted(enabled))
+        self.say("%s gags %s" % (self.world.gag_track_name(track) if hasattr(self.world, "gag_track_name") else track,
+                                 "on" if track in self.gag_prefs.enabled else "off"))
+
+    def set_train_track(self, track):
+        """Pick the track to build (and switch to training), or None to stop and go back to the strategy used before."""
+        if track is not None:
+            if self.gag_prefs.mode != "train":
+                self._mode_before_train = self.gag_prefs.mode
+            self._prefs_changed(train=track, mode="train")
+        else:
+            back = getattr(self, "_mode_before_train", "efficient")
+            self._prefs_changed(train=None, mode=back if back != "train" else "efficient")
+        self.say("training: %s" % ("nothing" if track is None else (self.world.gag_track_name(track) if hasattr(self.world, "gag_track_name") else track)))
+
+    def toggle_reserve_uber(self):
+        self._prefs_changed(reserve_uber=not self.gag_prefs.reserve_uber)
+        self.say("top-level gags %s" % ("kept in reserve" if self.gag_prefs.reserve_uber else "used freely"))
+
+    def move_track_first(self, track):
+        order = [track] + [t for t in self.gag_prefs.order if t != track]
+        self._prefs_changed(order=order)
+        self.say("track priority: %s first" % (self.world.gag_track_name(track) if hasattr(self.world, "gag_track_name") else track))
+
+    def _choose_gag(self):
+        """-> ((track, level) | None, reason, target index | None). Uses the game's real damage numbers; falls back to the old picker
+        only if the stats could not be read."""
+        w = self.world
+        stats = w.gag_stats() if hasattr(w, "gag_stats") else []
+        if stats:
+            name = w.gag_name if hasattr(w, "gag_name") else (lambda t, l: "track %d level %d" % (t, l))
+            ch = gagpick.choose(w.battle_cogs(), stats, self.gag_prefs, name)
+            if ch is not None:
+                return (ch.track, ch.level), ch.reason, ch.target
+            if any(g.count > 0 for g in stats):
+                return None, "", None
+        pick = battle_choice.pick_attack(w.num_item)
+        return pick, ("gag stats unavailable, used the basic picker" if hasattr(w, "gag_stats") else ""), None
 
     # ---- battle ----
     def _battle_tick(self):
@@ -737,16 +1020,19 @@ class Agent:
                     getattr(tb, "_TownBattle__handleAttackPanelDone")({"mode": "Run"})
                     self._battle_seen = st
                     return
-                pick = battle_choice.pick_attack(w.num_item)
+                pick, reason, self._pending_target = self._choose_gag()
                 if pick is None:
                     self.say("no gags - passing")
                     getattr(tb, "_TownBattle__handleAttackPanelDone")({"mode": "Pass"})
                     self._battle_seen = st
                     return
-                self.say("attack track %d level %d" % pick)
+                name = w.gag_name(pick[0], pick[1]) if hasattr(w, "gag_name") else "track %d level %d" % pick
+                self.stats["attacks"] += 1
+                self.say("attack with %s%s" % (name, (": " + reason) if reason else ""))
                 getattr(tb, "_TownBattle__handleAttackPanelDone")({"mode": "Inventory", "track": pick[0], "level": pick[1]})
             elif st == "ChooseCog":
-                idx = battle_choice.pick_target(w.battle_cogs()) or 0
+                idx = self._pending_target if self._pending_target is not None else (battle_choice.pick_target(w.battle_cogs()) or 0)
+                self._pending_target = None
                 getattr(tb, "_TownBattle__handleChooseCogPanelDone")({"mode": "Avatar", "avatar": idx})
             elif st == "Run":
                 getattr(tb, "_TownBattle__handleRunPanelDone")(1)  # DGG.DIALOG_OK

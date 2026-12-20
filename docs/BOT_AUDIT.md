@@ -98,3 +98,38 @@ The log showed the bot using tunnels, picking a Cog, fighting it with throw gags
   not rising after 75 s it carries on (the assumption that laff regenerates in playgrounds is **not verified**).
 - **Waiting 6 s on a Cog that had already vanished.** Cogs, the trolley and fishing spots are dropped after 1.5 s; NPCs and doors still
   get 6 s to load.
+
+## Update 3: gag choice, laff, human-like steering, world knowledge, new menu, logging
+
+**Gag choice** (`gagpick.py`, uses the game's real damage/accuracy tables for the toon's experience)
+- The old picker always chose the highest-level gag, so it spent wedding cakes (level 6, a flat 120 damage) on Cogs a birthday cake
+  (48 to 100) already defeats. The default strategy is now **efficient**: the cheapest gag expected to finish the target (cost = level
+  divided by the square root of accuracy, nudged by track priority), group gags when they finish several Cogs, weakest Cog first, and
+  top-level gags kept in reserve unless nothing else can do the job.
+- Preferences (saved): strategy **efficient / strongest / train**, which tracks may be used, which track goes first, a **train** track
+  (picks the highest level that does not waste more than twice the Cog's health; experience per hit is level + 1), and the reserve switch.
+- Every choice is logged with its reason, for example "kills birthday cake (74 dmg vs 42 hp); wedding cake kept in reserve".
+
+**Laff:** resting in a playground now walks to laff treasures and collects them instead of waiting.
+
+**Steering** (`steer.py`, `nav.py`): turns are short pulses sized to the angle, with a coast afterwards, no immediate reversals, forward kept
+through gentle turns, and a slow 2 degree aim drift so paths are not ruler-straight. The planner keeps to its route, only looks ahead
+for waypoints, keeps away from walls, and no longer treats turning on the spot as "stuck". Simulated walks around obstacles have about
+40 to 50 percent fewer direction changes at about the same speed. A target the toon cannot get closer to (a solid NPC) is accepted as
+"close enough" after 6 s instead of being circled.
+
+**World knowledge** (`worldmap.py`): the bot learns tunnel links and the Cogs on each street as it travels and saves them between
+sessions. A task that needs a particular Cog gets streets ranked by: recent matching sighting, then unexplored streets (nearest, preferring
+hoods where that department was seen), then streets last scanned long ago; a street just checked without a match is left alone for four
+minutes. Cog grinding and Cog-building searches use the same ranking. Donald's Dock (and every other hood) is covered because the map
+is learned from what the toon actually sees, not hard-coded. Trolley tasks go to the playground instead of roaming.
+
+**Menu:** tabs for Control, Tasks, Gags, Map and Log; start/pause and the three modes always visible; the share button fixed at the
+bottom of every tab (iOS app only).
+
+**Logging:** verbose logging is on by default and written to the shareable bot log automatically (rate limited): map entries, search
+decisions, plan changes, navigation status changes, battles, a one-line session summary every minute. A button in the menu turns it off.
+
+**Not verified on a device:** the tabbed layout (only exercised against stand-ins for the GUI toolkit), the real gag stat calls
+(`getAvPropDamage`, `checkGagBonus`), treasure collecting, and the tunnel/Cog scanning calls. Gag damage uses organic bonuses when the game
+reports them. Building searches only have "found / not found" notes per street, not per-building details.

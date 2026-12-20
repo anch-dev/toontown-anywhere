@@ -31,11 +31,12 @@ _NEIGH = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, 1.414), (
 
 
 class Action:
-    __slots__ = ("left", "right", "forward", "reverse", "status", "event", "give_up")
+    __slots__ = ("left", "right", "forward", "reverse", "status", "event", "give_up", "err")
 
-    def __init__(self, left=False, right=False, forward=False, reverse=False, status="", event=None, give_up=False):
+    def __init__(self, left=False, right=False, forward=False, reverse=False, status="", event=None, give_up=False, err=None):
         self.left, self.right, self.forward, self.reverse = left, right, forward, reverse
         self.status, self.event, self.give_up = status, event, give_up
+        self.err = err        # degrees still to turn toward the chosen direction (+ left); None for manoeuvres that bring their own controls
 
 
 def _cell(x, y):
@@ -61,6 +62,8 @@ class Navigator:
         if not keep_map or not hasattr(self, "walls"):
             self.walls = set()
             self.seen = set()
+            self.near1 = set()
+            self.near2 = set()
             self._last_pos = None
         self._anchor = None
         self._anchor_t = 0.0
@@ -71,11 +74,18 @@ class Navigator:
         self._cells = set()
         self._t0 = None
         self._path = None
+        self._path_i = 0
         self._path_t = -99.0
         self._nopath = 0
         self._nopath_t = None
         self._flip = 1
         self.side = 0
+        self._avoid_side = 0
+        self._avoid_until = 0.0
+        self._off_f = None
+        self._off_t = 0.0
+        self._near_best = None
+        self._near_t = 0.0
 
     # ---- map ----
     def _learn(self, pos, heading, free):
@@ -91,7 +101,13 @@ class Navigator:
                 self.seen.add(_cell(pos[0] + dx * t, pos[1] + dy * t))
                 t += CELL * 0.5
             if hit:
-                self.walls.add(_cell(pos[0] + dx * (d + 0.2), pos[1] + dy * (d + 0.2)))
+                w = _cell(pos[0] + dx * (d + 0.2), pos[1] + dy * (d + 0.2))
+                if w not in self.walls:
+                    self.walls.add(w)
+                    for i in range(-2, 3):
+                        for j in range(-2, 3):
+                            c = (w[0] + i, w[1] + j)
+                            (self.near1 if max(abs(i), abs(j)) <= 1 else self.near2).add(c)
         self.walls.discard(_cell(pos[0], pos[1]))
 
     def _plan(self, start, goal, radius=2.0):
@@ -109,16 +125,16 @@ class Navigator:
                      if math.hypot(i, j) * CELL <= reach}
         done_r = max(radius - 0.7, 1.0)
         walls = self.walls
+        sticky = set(self._path) if self._path else ()          # keep to the route already being followed: no flipping between two equal ways round
 
         def passable(c):
             return c in near_goal or c not in walls
 
+        near1, near2 = self.near1, self.near2
+
         def penalty(c):
-            # stay off walls a little: cells next to a known wall cost more but stay usable (doorways must work)
-            for di, dj, _ in _NEIGH:
-                if (c[0] + di, c[1] + dj) in walls:
-                    return 1.0
-            return 0.0
+            # keep clear of walls: cells beside a known wall cost more, cells two away a little more, but all stay usable (doorways)
+            return 2.0 if c in near1 else (0.7 if c in near2 else 0.0)
 
         def h(c):
             return math.hypot(c[0] - gc[0], c[1] - gc[1]) * WEIGHT
@@ -150,7 +166,7 @@ class Navigator:
                     continue
                 if di and dj and not (passable((cur[0] + di, cur[1])) and passable((cur[0], cur[1] + dj))):
                     continue                                    # no squeezing diagonally between two wall corners
-                ng = gcost + w * (1.0 if nb in self.seen else 1.1) + penalty(nb)
+                ng = gcost + w * (1.0 if nb in self.seen else 1.1) * (0.75 if nb in sticky else 1.0) + penalty(nb)
                 if ng < g.get(nb, 1e18):
                     g[nb] = ng
                     came[nb] = cur
@@ -182,18 +198,23 @@ class Navigator:
         path = self._path
         if not path:
             return goal
-        # farthest route point (within 10 m) that is reachable in a straight, known-free line
+        # where along the route the toon is now: the nearest route cell, searched near the previous position on the route
+        lo = max(0, self._path_i - 4)
+        hi = min(len(path), self._path_i + 30)
+        i0 = min(range(lo, hi), key=lambda i: math.dist(pos, _centre(path[i])))
+        self._path_i = i0
         best = None
-        for c in path:
+        for c in path[i0:]:
             p = _centre(c)
             d = math.dist(pos, p)
-            if d < 1.5:
-                continue
-            if d > 10.0:
+            if d > 14.0:
                 break
-            if self._line_free(pos, p):
+            if d >= 2.5 and self._line_free(pos, p):
                 best = p
-        return best or _centre(path[min(1, len(path) - 1)])
+        if best is not None:
+            return best
+        ahead = path[min(i0 + 3, len(path) - 1)]
+        return _centre(ahead)
 
     @staticmethod
     def _free_at(free, offset):
@@ -206,6 +227,16 @@ class Navigator:
             if OFFSETS[i] <= offset <= OFFSETS[i + 1]:
                 return min(free[i], free[i + 1])
         return free[len(free) // 2]
+
+    def _smooth(self, off, now):
+        """Low-pass the bearing to the waypoint so a corner or a re-plan does not make the heading target flicker left and right.
+        Large changes (a real corner, a new waypoint far to one side) pass straight through."""
+        if self._off_f is None or now - self._off_t > 0.6 or abs(off - self._off_f) > 35.0:
+            self._off_f = off
+        else:
+            self._off_f += (off - self._off_f) * 0.45
+        self._off_t = now
+        return self._off_f
 
     @staticmethod
     def _turn(off, deadband=7.0):
@@ -228,11 +259,16 @@ class Navigator:
             return Action(status="cannot get closer", event="no progress for %ds" % min(GIVE_UP_AFTER, now - self._best_t), give_up=True)
 
         if self._last_pos is not None and math.dist(pos, self._last_pos) > 40.0:
-            self.walls, self.seen = set(), set()           # a tunnel or teleport: the old map no longer applies
+            self.walls, self.seen, self.near1, self.near2 = set(), set(), set(), set()   # a tunnel or teleport: the old map no longer applies
             self._path_t = -99.0
         self._last_pos = pos
         if len(self.walls) > 6000:
-            self.walls, self.seen = set(), set()
+            self.walls, self.seen, self.near1, self.near2 = set(), set(), set(), set()
+        # near the target but no longer getting closer (a solid NPC, a door in a wall): say so quickly instead of circling it
+        if self._near_best is None or dist < self._near_best - 0.4:
+            self._near_best, self._near_t = dist, now
+        elif dist <= goal_radius * 2.5 and now - self._near_t > 6.0:
+            return Action(status="as close as the walls allow", event="close enough (%.1f m from the target)" % dist, give_up=True)
         self._learn(pos, heading, free)
 
         if self._maneuver is not None:
@@ -256,11 +292,12 @@ class Navigator:
             rx, ry = _to_rel(pos, heading, *goal)
             off = geometry.heading_error(rx, ry)
             left, right = self._turn(off)
-            return Action(left=left, right=right, forward=abs(off) < 40, status="walking (no obstacle probe)")
+            return Action(left=left, right=right, forward=abs(off) < 40, status="walking (no obstacle probe)", err=off)
 
         if now - self._path_t > REPLAN_EVERY:
             self._path_t = now
             self._path, verdict = self._plan(pos, goal, goal_radius)
+            self._path_i = 0
             if verdict == "sealed":
                 self._nopath += 1
                 if self._nopath_t is None:
@@ -272,23 +309,36 @@ class Navigator:
 
         wp = self._waypoint(pos, goal)
         rx, ry = _to_rel(pos, heading, *wp)
-        off = geometry.heading_error(rx, ry)
+        off = self._smooth(geometry.heading_error(rx, ry), now)
         wp_dist = math.hypot(rx, ry)
         need = max(0.8, min(wp_dist - 0.4, CLEAR))
         if self._free_at(free, off) >= need:
             left, right = self._turn(off)
-            return Action(left=left, right=right, forward=abs(off) < 40, status="walking")
+            return Action(left=left, right=right, forward=abs(off) < 40, status="walking", err=off)
 
         # the way to the waypoint is physically blocked right now: take the best free direction nearby
         cand = [(abs(geometry.wrap180(o - off)), o) for o, f in zip(OFFSETS, free) if f >= need and abs(o) <= 120]
+        if cand and self._avoid_side and now < self._avoid_until:
+            same = [(c, o) for c, o in cand if o * self._avoid_side > 0 or abs(o) <= 12]
+            cand = same or cand                              # keep going the same way round: no zig-zag at a corner
         if cand:
             _, o = min(cand)
+            if o and (not self._avoid_side or now >= self._avoid_until):
+                self._avoid_side = 1 if o > 0 else -1
+            if o:
+                self._avoid_until = now + 1.8
             left, right = self._turn(o)
-            return Action(left=left, right=right, forward=abs(o) < 35, status="going around an obstacle")
+            return Action(left=left, right=right, forward=abs(o) < 35, status="going around an obstacle", err=o)
         best = max(range(len(OFFSETS)), key=lambda i: (free[i], -abs(OFFSETS[i])))
         o = OFFSETS[best]
+        self._avoid_side, self._avoid_until = (1 if o >= 0 else -1), now + 2.5
         left, right = self._turn(o, 5.0)
-        return Action(left=left, right=right, status="boxed in: turning to the open side")
+        return Action(left=left, right=right, status="boxed in: turning to the open side", err=o)
+
+    def note_motion(self, moving, pos):
+        """Called every frame with whether forward/reverse is actually held. Turning on the spot is not 'stuck'."""
+        if not moving:
+            self._anchor, self._anchor_t = (pos[0], pos[1]), self.clock()
 
     def _recover(self, now, free):
         self.recoveries += 1

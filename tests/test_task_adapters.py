@@ -4,6 +4,12 @@ import math
 import subprocess
 import sys
 import unittest
+
+sys_path_fix = None
+try:
+    import seeded  # noqa: F401
+except ImportError:
+    from tests import seeded  # noqa: F401
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,6 +134,14 @@ class FakeWorld:
 
     # --- trolley / shop ---
     def trolley(self): return self.trolley_obj
+    def nearest_treasure(self, *a):
+        live = [t for t in getattr(self, 'treasures', []) if not t.grabbed]
+        return live[0] if live else None
+    def grab_treasure(self, t):
+        t.grabbed = True
+        self.actions.append(('grab',))
+        self._hp = (min(27, self._hp[0] + 6), 27) if hasattr(self, '_hp') else (80, 100)
+        return True
     def board_trolley(self, t):
         self.actions.append(("board",))
         self.state = "trolley"
@@ -388,6 +402,38 @@ class RestTests(Base):
     def test_full_laff_never_triggers_resting(self):
         run(self.a, self.w, self.c, 3)
         self.assertFalse(any("laff low" in l for l in self.lines))
+
+
+class TreasureTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.lines = []
+        self.a = Agent(self.w, clock=self.c, log=self.lines.append)
+        self.a.auto_quests = True
+        self.a.resume()
+        self.c.t += 1.0
+        self.a.auto_cog_grind = True
+        self.w.playground = True
+        self.w._hp = (8, 27)
+
+    def test_resting_in_the_playground_collects_treasures(self):
+        t1, t2 = Obj((0, 20, 0), grabbed=False), Obj((10, 40, 0), grabbed=False)
+        self.w.treasures = [t1, t2]
+        run(self.a, self.w, self.c, 12)
+        self.assertTrue(t1.grabbed)
+        self.assertTrue(any("collecting a treasure" in l for l in self.lines))
+        self.assertGreater(self.w._hp[0], 8)
+
+    def test_no_treasure_left_it_just_rests(self):
+        self.w.treasures = []
+        run(self.a, self.w, self.c, 3)
+        self.assertIn("resting", self.a._status)
+
+    def test_full_laff_ignores_treasures(self):
+        self.w._hp = (27, 27)
+        self.w.treasures = [Obj((0, 20, 0), grabbed=False)]
+        run(self.a, self.w, self.c, 3)
+        self.assertFalse(any("collecting a treasure" in l for l in self.lines))
 
 
 class StaticChecks(unittest.TestCase):
