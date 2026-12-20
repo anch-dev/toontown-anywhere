@@ -390,6 +390,27 @@ class World:
             pass
         return "zone %s" % zone
 
+    def street_waypoints(self):
+        """Places to walk to so every part of the street loads: [(id, x, y, z)]. A street is cut into visibility groups and the Cogs in
+        a group only exist on the client while the toon is near it, so a street has to be walked to be scanned. Falls back to the
+        street's tunnel mouths when the loader's groups are not available."""
+        out = []
+        try:
+            loader = builtins.base.cr.playGame.hood.loader
+            for zid, np_ in sorted(loader.zoneDict.items()):
+                tb = np_.getTightBounds(builtins.render)
+                if not tb:
+                    continue
+                lo, hi = tb
+                out.append(("vg%s" % zid, (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0))
+        except Exception:
+            out = []
+        if not out:
+            for e in self.tunnel_exits():
+                p = e["origin"].getPos(builtins.render)
+                out.append(("tn%s" % e["zone"], p[0], p[1], p[2]))
+        return out
+
     def tunnel_exits(self):
         """Tunnels visible from here: [{'origin', 'event', 'zone' (where it leads), 'dist'}], the same nodes the router uses."""
         out = []

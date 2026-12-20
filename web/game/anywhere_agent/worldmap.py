@@ -108,6 +108,12 @@ class WorldMap:
     def candidates(self, current, now, zone_ok=lambda z: True, sight_match=None, note_key=None, dept=None, min_level=1):
         """Streets to try, best first: [(zone, priority, reason)]. priority 0 recent sighting, 1 never scanned, 2 stale, 9 just checked."""
         out = []
+        # stepping stones: a zone seen only as a tunnel destination (a playground, another hood) has never been visited, so its streets are
+        # unknown; going there is how a bot that starts in an unmapped street discovers the rest of the world
+        stones = sorted(z for z in self.edges if z not in self.zones and not is_street(z) and z != current)
+        for z in stones:
+            far = self.hops(current, z)
+            out.append((z, 1, "unexplored exit: leads to more streets", (99 if far is None else far, 0)))
         for z in self.known_streets():
             if z == current or not zone_ok(z):
                 continue

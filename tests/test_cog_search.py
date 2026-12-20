@@ -21,16 +21,29 @@ class Topology(FakeWorld):
         super().__init__()
         self.zones, self.zone = zones, start
         self.tunnels = []
+        self.max_y = {}
+
+    LOAD_RANGE = 50.0                        # a Cog only exists on the client while the toon is within this distance of it
+
+    def step(self, dt=0.05):
+        super().step(dt)
+        self.max_y[self.zone] = max(self.max_y.get(self.zone, 0.0), self.y)
+
+    def _loaded(self):
+        return [c for c in self.zones[self.zone].get("cogs", []) if "y" not in c or abs(self.y - c["y"]) <= self.LOAD_RANGE]
+
+    def street_waypoints(self):
+        return [(i, 0.0, y, 0.0) for i, y in enumerate(self.zones[self.zone].get("waypoints", []))]
 
     def current_canonical_zone(self): return self.zone
     def zone_name(self, z): return "zone-%d" % z
     def tunnel_exits(self):
         return [{"origin": Obj((0, 10 + i, 0)), "event": "ev-%d" % d, "zone": d, "dist": 10 + i} for i, d in enumerate(self.zones[self.zone]["exits"])]
-    def scan_cogs(self): return list(self.zones[self.zone].get("cogs", []))
+    def scan_cogs(self): return [{k: v for k, v in c.items() if k != "y"} for c in self._loaded()]
     def cog_matcher(self, quest): return NEEDS_M3
     def nearest_cog(self, quest, *a):
-        hits = [c for c in self.zones[self.zone].get("cogs", []) if c["dept"] == "m" and c["level"] >= 3]
-        return Obj((0, 25, 0)) if hits else None
+        hits = [c for c in self._loaded() if c["dept"] == "m" and c["level"] >= 3]
+        return Obj((0, hits[0].get("y", 25), 0)) if hits else None
     def navigation_goal(self, zone, avoid_zones=None): return None            # force the learned-map router
     def tunnel_pos(self, o): return o.pos
     def enter_tunnel(self, event):
@@ -58,6 +71,54 @@ def make(zones, start=1000, store=None, lines=None):
     w.quests.append([40, 1, 2000, 0, 0])
     w.quest_objs[40] = make_quest("CogTrackQuest")
     return a, w, c
+
+
+LONG = {"waypoints": [60, 120, 180]}
+
+
+def long_streets(match_in=None):
+    """Three 200 m streets; Cogs sit far from the tunnel mouth so they are invisible until the street is walked."""
+    z = {1000: {"exits": [1100, 1200, 1300]}}
+    for st in (1100, 1200, 1300):
+        cogs = [dict(COG_S2, y=170)]
+        if st == match_in:
+            cogs = [dict(COG_M4, y=175)]
+        z[st] = {"exits": [1000], "cogs": cogs, **LONG}
+    return z
+
+
+class StreetExplorationTests(unittest.TestCase):
+    def test_a_street_is_walked_before_it_is_called_empty(self):
+        a, w, c = make(long_streets(match_in=1100), start=1100)
+        run(a, w, c, 60)
+        self.assertEqual(w.tunnels, [])                       # it did not hop away: it explored and found the Cashbot at the far end
+        self.assertGreaterEqual(w.max_y[1100], 100)
+
+    def test_nothing_is_found_near_the_tunnel_mouth_so_it_must_keep_walking(self):
+        a, w, c = make(long_streets(match_in=1100), start=1100)
+        self.assertIsNone(w.nearest_cog(None))                # at the mouth the Cog does not exist yet
+        run(a, w, c, 45)
+        self.assertIsNotNone(w.nearest_cog(None))
+
+    def test_leaves_only_after_covering_the_whole_street(self):
+        a, w, c = make(long_streets(match_in=None), start=1100)
+        run(a, w, c, 120)
+        self.assertGreaterEqual(w.max_y[1100], 170)           # walked to the last waypoint (180, within 16 m)
+        self.assertIn(1000, w.tunnels)                        # and only then took the tunnel
+
+    def test_does_not_circle_the_tunnels(self):
+        a, w, c = make(long_streets(match_in=1300), start=1000)
+        run(a, w, c, 400)
+        self.assertEqual(w.zone, 1300)
+        self.assertLessEqual(len(w.tunnels), 5)               # each street explored once, then the right one: no street/playground shuttling
+        for st in (1100, 1200):
+            self.assertGreaterEqual(w.max_y.get(st, 0), 150, "street %d was left before being explored" % st)
+
+    def test_the_verbose_log_says_what_is_being_explored(self):
+        lines = []
+        a, w, c = make(long_streets(match_in=None), start=1100, lines=lines)
+        run(a, w, c, 40)
+        self.assertTrue(any("exploring zone-1100" in l or "exploring 1100" in l for l in lines), lines[:12])
 
 
 class CogSearchTests(unittest.TestCase):

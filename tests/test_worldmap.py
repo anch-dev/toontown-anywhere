@@ -109,6 +109,23 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(c2[1200], 9)
 
 
+class SteppingStoneTests(unittest.TestCase):
+    def test_a_street_with_an_unvisited_exit_sends_the_bot_through_it(self):
+        m = WorldMap()
+        m.observe(1100, [1000], [], 0)                         # the bot only knows the street it started in
+        c = m.candidates(1100, 10, zone_ok=lambda z: z == 1200)  # the task wants street 1200 specifically
+        self.assertEqual(c[0][0], 1000)
+        self.assertIn("unexplored exit", c[0][2])
+
+    def test_a_visited_playground_is_no_longer_a_stepping_stone(self):
+        m = WorldMap()
+        m.observe(1100, [1000], [], 0)
+        m.observe(1000, [1100, 1200], [], 5)
+        z = [x[0] for x in m.candidates(1100, 10)]
+        self.assertNotIn(1000, z)
+        self.assertIn(1200, z)
+
+
 class PersistenceTests(unittest.TestCase):
     def test_round_trip_through_json(self):
         m = dd()

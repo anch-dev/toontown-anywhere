@@ -133,3 +133,16 @@ decisions, plan changes, navigation status changes, battles, a one-line session 
 **Not verified on a device:** the tabbed layout (only exercised against stand-ins for the GUI toolkit), the real gag stat calls
 (`getAvPropDamage`, `checkGagBonus`), treasure collecting, and the tunnel/Cog scanning calls. Gag damage uses organic bonuses when the game
 reports them. Building searches only have "found / not found" notes per street, not per-building details.
+
+## Fix: "circles through the tunnels instead of looking for the Cog"
+
+Cause: a street's Cogs only exist on the client while the toon is near them (the street is cut into visibility groups), but the search
+noted a street as "checked, nothing" as soon as it arrived, on the strength of the few Cogs loaded around the tunnel mouth, and moved
+on. Street to playground to street, forever.
+
+Now: in a street that could satisfy the task, the bot walks the street first, to the middle of each visibility group (read from the
+street loader; the tunnel mouths are the fallback), scanning as it goes, and takes the Cog the moment a match loads. Only a fully
+walked street is recorded as empty, and then left alone for four minutes. A bot that starts in an unmapped street goes through its
+unvisited tunnels to discover the rest of the world instead of stalling. The log now says what it is doing at each step
+("exploring Barnacle Boulevard for m Cog (1 of 4 areas covered)", "no usable m Cog here: 3 Cog(s) loaded, 0 match ...").
+Verified only against a simulated street where Cogs load by distance (`tests/test_cog_search.py`); not on a device.

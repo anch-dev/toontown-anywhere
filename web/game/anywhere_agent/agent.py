@@ -26,6 +26,7 @@ class Agent:
         self._started = self.clock()
         self._stats_at = self.clock()
         self._last_nav_status = ""
+        self._explored = {}                # zone -> ids of the street's waypoints already walked to or past
         self._was_battle = False
         self._sink = log                   # called with each diagnostic line (the app's shareable log); None in tests
         self._last_line = ("", -99.0)
@@ -436,6 +437,7 @@ class Agent:
         cogs = w.scan_cogs() if hasattr(w, "scan_cogs") and worldmap.is_street(zone) else []
         name = w.zone_name(zone) if hasattr(w, "zone_name") else str(zone)
         self.map.observe(zone, exits, cogs, now, name)
+        self._mark_explored(zone)
         if changed:
             by = {}
             for c in cogs:
@@ -446,6 +448,40 @@ class Agent:
             self._saved_at = now
             self.map.dirty = False
             self.store.save("map", self.map.to_dict())
+
+    EXPLORE_RADIUS = 16.0     # metres: a street waypoint counts as covered when the toon has been this close
+
+    def _mark_explored(self, zone):
+        w = self.world
+        if not worldmap.is_street(zone) or not hasattr(w, "street_waypoints"):
+            return
+        try:
+            here = w.pos()
+            done = self._explored.setdefault(zone, set())
+            for ident, x, y, z in w.street_waypoints():
+                if ident not in done and ((x - here[0]) ** 2 + (y - here[1]) ** 2) ** 0.5 <= self.EXPLORE_RADIUS:
+                    done.add(ident)
+        except Exception:
+            pass
+
+    def _explore_street(self, zone, label):
+        """Walk the unwalked parts of this street, nearest first. Returns an explore goal, or None once the whole street has been covered."""
+        w = self.world
+        if not worldmap.is_street(zone) or not hasattr(w, "street_waypoints"):
+            return None
+        pts = w.street_waypoints()
+        if not pts:
+            return None
+        self._mark_explored(zone)
+        done = self._explored.setdefault(zone, set())
+        here = w.pos()
+        left = [(((x - here[0]) ** 2 + (y - here[1]) ** 2) ** 0.5, ident, (x, y, z)) for ident, x, y, z in pts
+                if ident not in done and not self._is_ignored(("explore", (x, y, z), (zone, ident)))]
+        if not left:
+            return None
+        d, ident, pos = min(left)
+        self.say("exploring %s for %s (%d of %d areas covered)" % (self.map.names.get(zone, zone), label, len(done), len(pts)))
+        return ("explore", pos, (zone, ident))
 
     def _travel_to(self, zone):
         """A tunnel goal toward `zone`: over the learned links when they reach it, else the hub-and-spoke router."""
@@ -465,8 +501,14 @@ class Agent:
         w = self.world
         cur = w.current_canonical_zone()
         now = self._wall()
+        if cur is not None and zone_ok(cur):
+            # a street's Cogs only load as the toon walks near them: cover the whole street before calling it empty
+            goal = self._explore_street(cur, label)
+            if goal is not None:
+                return goal
         if cur is not None:
             self.map.note(cur, key, False, now)
+            self.vlog("search", "%s: %s is fully scanned and has none" % (label, self.map.names.get(cur, cur)))
         cands = self.map.candidates(cur, now, zone_ok=zone_ok, sight_match=sight_match, note_key=key, dept=dept, min_level=min_level)
         self.vlog("search", "%s: %d candidate street(s) %s" % (label, len(cands), [(z, p) for z, p, _ in cands[:5]]))
         for zone, prio, why in cands[:8]:
@@ -486,6 +528,13 @@ class Agent:
         if m is None:
             return None
         spec = m["spec"]
+        try:
+            cur = w.current_canonical_zone()
+            loaded = w.scan_cogs() if hasattr(w, "scan_cogs") else []
+            self.vlog("search", "no usable %s here (%s): %d Cog(s) loaded, %d match %s, location ok=%s" % (
+                m["label"], self.map.names.get(cur, cur), len(loaded), sum(1 for c in loaded if worldmap.cog_matches(spec, c)), spec, bool(m["zone_ok"](cur))))
+        except Exception:
+            pass
         dept = spec.get("type") if spec.get("type") in ("c", "l", "m", "s") else None
         goal = self._search_for(m["key"], m["zone_ok"], lambda s: worldmap.cog_matches(spec, s), dept, spec.get("min_level", 1), m["label"])
         if goal is None and not self._status:
@@ -745,6 +794,8 @@ class Agent:
             return None
         if g[0] == "point":
             return (g[1], g[2], g[3])
+        if g[0] == "explore":
+            return g[1]
         if g[0] in ("object", "trolley", "treasure"):
             try:
                 return self.world.obj_pos(g[1])
@@ -824,7 +875,7 @@ class Agent:
 
     def _arrive_radius(self):
         """How close counts as 'there'. Solid things (NPCs, doors, Cogs, the trolley) keep the toon a little short of their centre."""
-        return {"npc": 3.0, "building": 2.8, "trolley": 3.5, "fishspot": 2.5, "tunnel": 3.0, "object": 3.0, "treasure": 1.2, "point": 1.5}.get(self.goal[0] if self.goal else "", 2.0)
+        return {"npc": 3.0, "building": 2.8, "trolley": 3.5, "fishspot": 2.5, "tunnel": 3.0, "object": 3.0, "treasure": 1.2, "point": 1.5, "explore": 9.0}.get(self.goal[0] if self.goal else "", 2.0)
 
     def _arrive(self):
         self._release()
@@ -845,6 +896,11 @@ class Agent:
             else:
                 self.say("building door is not ready")
                 self._status = "waiting for building door"
+        elif arrived_goal and arrived_goal[0] == "explore":
+            zone, ident = arrived_goal[2]
+            self._explored.setdefault(zone, set()).add(ident)
+            self.vlog("search", "reached %s in %s; scanning" % (ident, self.map.names.get(zone, zone)))
+            self._scan_at = -99.0
         elif arrived_goal and arrived_goal[0] == "treasure":
             self.world.grab_treasure(arrived_goal[1])
             self.stats["treasures"] += 1
