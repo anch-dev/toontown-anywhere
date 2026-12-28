@@ -146,3 +146,13 @@ walked street is recorded as empty, and then left alone for four minutes. A bot 
 unvisited tunnels to discover the rest of the world instead of stalling. The log now says what it is doing at each step
 ("exploring Barnacle Boulevard for m Cog (1 of 4 areas covered)", "no usable m Cog here: 3 Cog(s) loaded, 0 match ...").
 Verified only against a simulated street where Cogs load by distance (`tests/test_cog_search.py`); not on a device.
+
+## Fix: "keeps entering random buildings or aiming for tunnels"
+
+Likely cause (no log from that session): doors, tunnel mouths and NPCs fire when walked into, and the route planner did not know where
+they were. A route along a street front brushed a door, and an exploration waypoint near a street end sat on a tunnel mouth.
+
+Now the planner keeps out of a radius around every door (5 m), tunnel mouth (9 m), NPC (4 m) and trolley (6 m) unless it is the target;
+exploration waypoints are moved outside those radii; any zone change the bot did not choose is counted and logged ("entered X by
+accident ... while heading for Y"); and a building entered by accident is left after 1.2 s. **The radii are estimates, not measured on a
+device.** If accidents still show up in the log, that line says what the bot was heading for, and the radius for that trigger can be tuned.

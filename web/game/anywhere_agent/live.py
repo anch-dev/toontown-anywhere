@@ -390,6 +390,35 @@ class World:
             pass
         return "zone %s" % zone
 
+    DOOR_R, TUNNEL_R, NPC_R, TROLLEY_R = 5.0, 9.0, 4.0, 6.0
+
+    def trigger_zones(self):
+        """Everything that fires when the toon walks into it, as [(x, y, radius, key)]: doors enter the building, tunnel mouths leave the
+        street, NPCs open a dialogue, the trolley boards. The router keeps clear of them unless one is the target."""
+        out = []
+        try:
+            for door in self.objects("DistributedDoor"):
+                try:
+                    p = door.getDoorNodePath().getPos(builtins.render)
+                    out.append((p[0], p[1], self.DOOR_R, ("building", id(door))))
+                except Exception:
+                    pass
+            for e in self.tunnel_exits():
+                p = e["origin"].getPos(builtins.render)
+                out.append((p[0], p[1], self.TUNNEL_R, ("tunnel", e["event"])))
+            for npc in self.objects("DistributedNPC"):
+                try:
+                    p = self.obj_pos(npc)
+                    out.append((p[0], p[1], self.NPC_R, ("npc", _g(npc, "npcId"))))
+                except Exception:
+                    pass
+            for t in self.objects("DistributedTrolley"):
+                p = self.obj_pos(t)
+                out.append((p[0], p[1], self.TROLLEY_R, ("trolley", id(t))))
+        except Exception:
+            pass
+        return out
+
     def street_waypoints(self):
         """Places to walk to so every part of the street loads: [(id, x, y, z)]. A street is cut into visibility groups and the Cogs in
         a group only exist on the client while the toon is near it, so a street has to be walked to be scanned. Falls back to the
@@ -406,9 +435,14 @@ class World:
         except Exception:
             out = []
         if not out:
-            for e in self.tunnel_exits():
-                p = e["origin"].getPos(builtins.render)
-                out.append(("tn%s" % e["zone"], p[0], p[1], p[2]))
+            ex = [(e, e["origin"].getPos(builtins.render)) for e in self.tunnel_exits()]
+            if ex:
+                cx = sum(p[0] for _, p in ex) / len(ex)
+                cy = sum(p[1] for _, p in ex) / len(ex)
+                for e, p in ex:
+                    d = max(1.0, ((cx - p[0]) ** 2 + (cy - p[1]) ** 2) ** 0.5)
+                    k = min(1.0, 20.0 / d)                 # 20 m short of the mouth, so walking there does not take the tunnel
+                    out.append(("tn%s" % e["zone"], p[0] + (cx - p[0]) * k, p[1] + (cy - p[1]) * k, p[2]))
         return out
 
     def tunnel_exits(self):

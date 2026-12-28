@@ -27,6 +27,10 @@ class Agent:
         self._stats_at = self.clock()
         self._last_nav_status = ""
         self._explored = {}                # zone -> ids of the street's waypoints already walked to or past
+        self._zones, self._zones_at = [], -99.0
+        self._expect_until = 0.0           # until when a zone change is the bot's own doing (it took a tunnel or door on purpose)
+        self._interior_intended = True
+        self.stats["accidents"] = 0
         self._was_battle = False
         self._sink = log                   # called with each diagnostic line (the app's shareable log); None in tests
         self._last_line = ("", -99.0)
@@ -179,8 +183,8 @@ class Agent:
     def session_summary(self):
         s = self.stats
         mins = int((self.clock() - self._started) // 60)
-        return "Running %d min\nBattles %d  |  gags thrown %d\nTunnels %d  |  treasures %d  |  turn-ins %d\nTargets given up %d  |  zones known %d" % (
-            mins, s["battles"], s["attacks"], s["tunnels"], s["treasures"], s["turnins"], s["giveups"], len(self.map.zones))
+        return "Running %d min\nBattles %d  |  gags thrown %d\nTunnels %d  |  treasures %d  |  turn-ins %d\nTargets given up %d  |  accidental entries %d  |  zones known %d" % (
+            mins, s["battles"], s["attacks"], s["tunnels"], s["treasures"], s["turnins"], s["giveups"], s["accidents"], len(self.map.zones))
 
     def gag_summary(self):
         p = self.gag_prefs
@@ -328,6 +332,7 @@ class Agent:
         if w.in_toon_interior():
             if self._interior_since is None:
                 self._interior_since = self.clock()
+                self._interior_intended = self.clock() < self._expect_until
         else:
             self._interior_since = None
         self._prune_ignored()
@@ -430,6 +435,7 @@ class Agent:
             return
         now = self._wall()
         changed = zone != self._scan_zone
+        prev_zone = self._scan_zone
         if not changed and now - self._scan_at < 6.0:
             return
         self._scan_zone, self._scan_at = zone, now
@@ -438,6 +444,9 @@ class Agent:
         name = w.zone_name(zone) if hasattr(w, "zone_name") else str(zone)
         self.map.observe(zone, exits, cogs, now, name)
         self._mark_explored(zone)
+        if changed and prev_zone is not None and self.clock() > self._expect_until:
+            self.stats["accidents"] += 1
+            self.say("entered %s by accident (walked into a trigger) while heading for %s" % (name, self.goal[0] if self.goal else "nothing"))
         if changed:
             by = {}
             for c in cogs:
@@ -480,6 +489,10 @@ class Agent:
         if not left:
             return None
         d, ident, pos = min(left)
+        self._zones_at = -99.0
+        self._avoid_zones()                                     # make sure the zone list is current
+        sx, sy = self._safe_point(pos[0], pos[1])
+        pos = (sx, sy, pos[2])
         self.say("exploring %s for %s (%d of %d areas covered)" % (self.map.names.get(zone, zone), label, len(done), len(pts)))
         return ("explore", pos, (zone, ident))
 
@@ -728,7 +741,8 @@ class Agent:
         w = self.world
         if not w.in_toon_interior():
             return None
-        if self._interior_since is None or self.clock() - self._interior_since < 4.0:
+        wait = 4.0 if self._interior_intended else 1.2            # an entry the bot did not choose is left straight away
+        if self._interior_since is None or self.clock() - self._interior_since < wait:
             self._status = "inside a building"
             return None
         door = w.interior_exit_door()
@@ -873,6 +887,41 @@ class Agent:
             return "idle: no task to work on (waiting for new tasks)"
         return "idle: nothing to grind"
 
+    def _avoid_zones(self):
+        """Trigger zones to keep out of, minus the one the bot is deliberately heading for. Refreshed about once a second."""
+        w, now = self.world, self.clock()
+        if not hasattr(w, "trigger_zones"):
+            return ()
+        if now - self._zones_at > 1.0:
+            self._zones_at = now
+            try:
+                self._zones = w.trigger_zones()
+            except Exception:
+                self._zones = []
+        mine = self._goal_trigger_key()
+        return [(x, y, r) for x, y, r, key in self._zones if key != mine]
+
+    def _goal_trigger_key(self):
+        g = self.goal
+        if not g:
+            return None
+        if g[0] in ("building", "trolley"):
+            return (g[0], id(g[1]))
+        if g[0] == "tunnel":
+            return ("tunnel", g[2])
+        if g[0] == "npc":
+            return ("npc", g[1])
+        return None
+
+    def _safe_point(self, x, y):
+        """Move a point out of any trigger zone it lies in (a street's visibility group can be centred on a door or a tunnel mouth)."""
+        for zx, zy, r, _ in self._zones:
+            d = ((x - zx) ** 2 + (y - zy) ** 2) ** 0.5
+            if d < r + 2.0:
+                k = (r + 4.0) / max(d, 0.1)
+                x, y = zx + (x - zx) * k, zy + (y - zy) * k
+        return x, y
+
     def _arrive_radius(self):
         """How close counts as 'there'. Solid things (NPCs, doors, Cogs, the trolley) keep the toon a little short of their centre."""
         return {"npc": 3.0, "building": 2.8, "trolley": 3.5, "fishspot": 2.5, "tunnel": 3.0, "object": 3.0, "treasure": 1.2, "point": 1.5, "explore": 9.0}.get(self.goal[0] if self.goal else "", 2.0)
@@ -891,6 +940,7 @@ class Agent:
                 self._status = "waiting for NPC"
         elif arrived_goal and arrived_goal[0] == "building":
             if self.world.enter_building(arrived_goal[1]):
+                self._expect_until = self.clock() + 12.0
                 self.say("entering matching building")
                 self._status = "entering building"
             else:
@@ -922,6 +972,7 @@ class Agent:
                 self._status = "waiting for fishing spot"
         elif arrived_goal and arrived_goal[0] == "tunnel":
             if self.world.enter_tunnel(arrived_goal[2]):
+                self._expect_until = self.clock() + 12.0
                 self.stats["tunnels"] += 1
                 self.say("using tunnel toward zone %s" % arrived_goal[3])
                 self._status = "changing zone"
@@ -981,7 +1032,7 @@ class Agent:
         if self._nav_act is None or now - self._nav_t >= 0.1:
             probe = getattr(w, "probe_free", None)
             free = probe(nav.OFFSETS, nav.LOOK) if probe else None
-            act = self._nav.decide((target[0], target[1]), w.pos(), w.heading(), free, goal_radius=radius)
+            act = self._nav.decide((target[0], target[1]), w.pos(), w.heading(), free, goal_radius=radius, avoid=self._avoid_zones())
             self._nav_t, self._nav_act = now, act
             if act.status != self._last_nav_status:
                 self._last_nav_status = act.status

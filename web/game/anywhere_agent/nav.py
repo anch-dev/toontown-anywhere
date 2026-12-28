@@ -84,6 +84,8 @@ class Navigator:
         self._avoid_until = 0.0
         self._off_f = None
         self._off_t = 0.0
+        self._danger = set()
+        self._avoid_key = None
         self._near_best = None
         self._near_t = 0.0
 
@@ -110,6 +112,23 @@ class Navigator:
                             (self.near1 if max(abs(i), abs(j)) <= 1 else self.near2).add(c)
         self.walls.discard(_cell(pos[0], pos[1]))
 
+    def _set_avoid(self, avoid):
+        key = tuple((round(x), round(y), round(r)) for x, y, r in avoid)
+        if key == self._avoid_key:
+            return
+        self._avoid_key = key
+        danger = set()
+        for x, y, r in avoid:
+            r += 1.5                                        # margin: the grid rounds, and a turning toon cuts corners a little
+            cx, cy = _cell(x, y)
+            span = int(math.ceil(r / CELL))
+            for i in range(-span, span + 1):
+                for j in range(-span, span + 1):
+                    if math.hypot(i, j) * CELL <= r:
+                        danger.add((cx + i, cy + j))
+        self._danger = danger
+        self._path_t = -99.0                               # re-plan with the new zones
+
     def _plan(self, start, goal, radius=2.0):
         """A* over the learned map; unexplored cells count as open.
         Returns (path, status): status is "ok", "partial" (search budget ran out: path leads to the closest point reached) or "sealed"
@@ -130,11 +149,12 @@ class Navigator:
         def passable(c):
             return c in near_goal or c not in walls
 
-        near1, near2 = self.near1, self.near2
+        near1, near2, danger = self.near1, self.near2, self._danger
 
         def penalty(c):
-            # keep clear of walls: cells beside a known wall cost more, cells two away a little more, but all stay usable (doorways)
-            return 2.0 if c in near1 else (0.7 if c in near2 else 0.0)
+            # keep clear of walls: cells beside a known wall cost more, cells two away a little more, but all stay usable (doorways).
+            # Trigger zones (doors, tunnel mouths, NPCs) cost a lot: walking into one enters the building / tunnel / dialogue.
+            return (12.0 if c in danger else 0.0) + (2.0 if c in near1 else (0.7 if c in near2 else 0.0))
 
         def h(c):
             return math.hypot(c[0] - gc[0], c[1] - gc[1]) * WEIGHT
@@ -190,7 +210,8 @@ class Navigator:
         steps = max(1, int(dist / (CELL * 0.5)))
         for i in range(1, steps + 1):
             t = i / steps
-            if _cell(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t) in self.walls:
+            c = _cell(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+            if c in self.walls or c in self._danger:
                 return False
         return True
 
@@ -243,7 +264,8 @@ class Navigator:
         return off > deadband, off < -deadband
 
     # ---- main entry ----
-    def decide(self, goal, pos, heading, free, goal_radius=2.0):
+    def decide(self, goal, pos, heading, free, goal_radius=2.0, avoid=()):
+        """`avoid`: [(x, y, r)] trigger zones (doors, tunnel mouths, NPCs) that must not be walked into; the route detours around them."""
         now = self.clock()
         pos = (pos[0], pos[1])
         dist = math.dist(pos, goal)
@@ -269,6 +291,7 @@ class Navigator:
             self._near_best, self._near_t = dist, now
         elif dist <= goal_radius * 2.5 and now - self._near_t > 6.0:
             return Action(status="as close as the walls allow", event="close enough (%.1f m from the target)" % dist, give_up=True)
+        self._set_avoid(avoid)
         self._learn(pos, heading, free)
 
         if self._maneuver is not None:
