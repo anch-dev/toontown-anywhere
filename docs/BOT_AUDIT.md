@@ -156,3 +156,16 @@ Now the planner keeps out of a radius around every door (5 m), tunnel mouth (9 m
 exploration waypoints are moved outside those radii; any zone change the bot did not choose is counted and logged ("entered X by
 accident ... while heading for Y"); and a building entered by accident is left after 1.2 s. **The radii are estimates, not measured on a
 device.** If accidents still show up in the log, that line says what the bot was heading for, and the radius for that trigger can be tuned.
+
+## Auto fishing
+
+A **FISH** button next to the other modes. While on, it takes priority over tasks and grinding: walk to a free pier, aim at the nearest
+fish shadow and cast (through the pier's own state machine), repeat; when the bucket is full, get off the pier, walk to the
+Fisherman in the playground and sell everything; return and carry on. If the jellybeans run out it sells what it carries first, and
+with nothing to sell it pauses and says why. From a street with no free pier it goes to the hood's playground.
+
+Fixed while building this: the existing fishing code (also used by fishing tasks) set the cast heading with `atan2(dx, dy)`, which in
+Panda3D aims at the **mirror image** of the fish; it now uses the same heading rule as walking. It also now steps onto the pier through
+the same path as walking into it, gets off through the exit button's path, and skips piers someone else is on.
+
+**Not verified on a device:** pier entry, cast power and aim, the Fisherman's sell window, and bucket size / jellybean reads.

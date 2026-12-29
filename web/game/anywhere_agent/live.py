@@ -1,6 +1,8 @@
 """Adapter onto the running Open Toontown client. Best-effort everywhere: a missing attribute returns a default
 and never raises into the game loop. Panda3D / game imports are lazy so the pure modules stay testable."""
 import builtins
+import math
+import time
 
 BOT_SRC = "anywhere-agent"
 
@@ -252,8 +254,8 @@ class World:
             choices = []
             for spot in self.objects("DistributedFishingSpot"):
                 node = _g(spot, "nodePath")
-                if node is None or node.isEmpty():
-                    continue
+                if node is None or node.isEmpty() or _g(spot, "av") not in (None, self.av):
+                    continue                                   # missing, or somebody is already fishing there
                 p = node.getPos(builtins.render)
                 pos = (p[0], p[1], p[2])
                 dist2 = sum((pos[i] - here[i]) ** 2 for i in range(3))
@@ -266,44 +268,58 @@ class World:
         p = spot.nodePath.getPos(builtins.render)
         return (p[0], p[1], p[2])
 
+    ENTER_TIMEOUT = 8.0      # seconds to wait for the server to put the toon on the pier before trying again
+
     def enter_fishing(self, spot):
+        """The same path as walking into the pier's collision sphere."""
         try:
-            if getattr(self, "_fish_enter_pending", False):
+            if self.fishing_entry_pending():
                 return True
             place = self.place()
             if place is None or place.fsm.getCurrentState().getName() not in ("walk", "swim"):
                 return False
-            self._fish_enter_pending = True
-            spot.d_requestEnter()
+            self._fish_enter_at = time.monotonic()
+            enter = _g(spot, "_DistributedFishingSpot__handleEnterSphere")
+            if enter is not None:
+                enter(None)
+            else:
+                spot.d_requestEnter()
             return True
-        except Exception:
-            self._fish_enter_pending = False
+        except Exception as e:
+            self._fish_enter_at = None
+            self.last_error = repr(e)
             return False
 
     def active_fishing_spot(self):
         for spot in self.objects("DistributedFishingSpot"):
             if _g(spot, "localToonFishing", 0) and _g(spot, "av") is self.av:
-                self._fish_enter_pending = False
+                self._fish_enter_at = None
                 return spot
+        self._fish_exit_requested = False
         return None
 
     def fishing_entry_pending(self):
-        return bool(getattr(self, "_fish_enter_pending", False))
+        at = getattr(self, "_fish_enter_at", None)
+        return at is not None and time.monotonic() - at < self.ENTER_TIMEOUT
 
-    def fish_task_tick(self, entry, quest):
-        """Cast toward the live fish targets using the game's own fishing FSM and server messages."""
-        spot = self.active_fishing_spot()
-        progress = entry.progress & 65535
-        if progress >= quest.getNumItems():
-            if spot is not None and not getattr(self, "_fish_exit_requested", False):
-                try:
-                    spot.d_requestExit()
-                    self._fish_exit_requested = True
-                except Exception:
-                    pass
-            return "Fishing objective complete; returning to task NPC."
-        if spot is None:
-            return "Waiting for fishing spot entry." if self.fishing_entry_pending() else "Walking to a fishing spot."
+    def leave_fishing(self, spot):
+        """Get off the pier the way the exit button does."""
+        if getattr(self, "_fish_exit_requested", False):
+            return True
+        try:
+            leave = _g(spot, "_DistributedFishingSpot__userExit")
+            if leave is not None:
+                leave()
+            else:
+                spot.d_requestExit()
+            self._fish_exit_requested = True
+            return True
+        except Exception as e:
+            self.last_error = repr(e)
+            return False
+
+    def cast_tick(self, spot):
+        """Drive one step of the fishing pier's own state machine: aim at the nearest fish shadow and cast. Returns a status line."""
         try:
             state = spot.fsm.getCurrentState().getName()
             if state == "waiting":
@@ -324,34 +340,92 @@ class World:
                 for target in targets:
                     p = target.getPos(builtins.render)
                     dx, dy = p[0] - origin[0], p[1] - origin[1]
-                    distance = (dx * dx + dy * dy) ** 0.5
-                    candidates.append((distance, dx, dy))
+                    candidates.append(((dx * dx + dy * dy) ** 0.5, dx, dy))
                 distance, dx, dy = min(candidates, key=lambda item: item[0])
+                water = _g(spot, "waterLevel", 0.0)
                 best = None
                 for step in range(15, 101):
                     power = step / 100.0
-                    angle = power * spot.angleMax * 0.017453292519943295
+                    angle = math.radians(power * spot.angleMax)
                     velocity = power * spot.vZeroMax
-                    water = _g(spot, "waterLevel", 0.0)
-                    discriminant = (velocity * __import__("math").sin(angle)) ** 2 + 64.4 * max(0.1, 8.5 - water)
-                    flight = (velocity * __import__("math").sin(angle) + discriminant ** 0.5) / 32.2
-                    reach = velocity * __import__("math").cos(angle) * flight
+                    disc = (velocity * math.sin(angle)) ** 2 + 64.4 * max(0.1, 8.5 - water)
+                    reach = velocity * math.cos(angle) * ((velocity * math.sin(angle) + disc ** 0.5) / 32.2)
                     error = abs(reach - distance)
                     if best is None or error < best[0]:
                         best = (error, power)
-                if best is None:
-                    return "Could not calculate a fishing cast."
-                import math
-                heading = math.degrees(math.atan2(dx, dy))
-                spot.angleNP.setH(builtins.render, heading)
+                from anywhere_agent import geometry
+                spot.angleNP.setH(builtins.render, geometry.heading_error(dx, dy))     # Panda heading: + is left
                 spot.power = best[1]
                 spot.fsm.request("localCasting")
-                return "Casting toward a fish target."
-            if state in ("fishing", "waitForAI", "localCasting"):
-                return "Waiting for a fish bite or catch."
+                return "Casting toward a fish."
+            if state in ("fishing", "distCasting", "localCasting"):
+                return "Waiting for a bite."
             return "Fishing state: " + state
         except Exception as exc:
             return "Fishing adapter error: %s" % exc
+
+    def fish_task_tick(self, entry, quest):
+        """A fishing task: cast until the task has what it needs, then get off the pier."""
+        spot = self.active_fishing_spot()
+        if entry.progress & 65535 >= quest.getNumItems():
+            if spot is not None:
+                self.leave_fishing(spot)
+            return "Fishing objective complete; returning to task NPC."
+        if spot is None:
+            return "Waiting for fishing spot entry." if self.fishing_entry_pending() else "Walking to a fishing spot."
+        return self.cast_tick(spot)
+
+    # ---- auto fishing: bucket, jellybeans, the Fisherman ----
+    def fish_tank(self):
+        """(fish carried, bucket size)."""
+        try:
+            return len(self.av.fishTank), int(self.av.getMaxFishTank())
+        except Exception:
+            return 0, 20
+
+    def jellybeans(self):
+        try:
+            return int(self.av.getMoney())
+        except Exception:
+            return 0
+
+    def cast_cost(self):
+        try:
+            from toontown.fishing import FishGlobals
+            return int(FishGlobals.getCastCost(self.av.getFishingRod()))
+        except Exception:
+            return 1
+
+    def fisherman(self):
+        try:
+            here, choices = self.pos(), []
+            for npc in self.objects("DistributedNPCFisherman"):
+                p = self.obj_pos(npc)
+                choices.append((sum((p[i] - here[i]) ** 2 for i in range(3)), npc))
+            return self._pick(choices)
+        except Exception:
+            return None
+
+    def talk_fisherman(self, npc):
+        try:
+            if self.place_state() != "walk":
+                return False
+            npc.handleCollisionSphereEnter(None)
+            return True
+        except Exception as e:
+            self.last_error = repr(e)
+            return False
+
+    def sell_fish(self):
+        """If the Fisherman's sell window is open, press its OK button (sell everything). True when pressed."""
+        for npc in self.objects("DistributedNPCFisherman"):
+            if _g(npc, "fishGui") is not None:
+                try:
+                    builtins.messenger.send(npc.fishGuiDoneEvent, [1])
+                    return True
+                except Exception as e:
+                    self.last_error = repr(e)
+        return False
 
     def npc_zone(self, npc_id):
         try:

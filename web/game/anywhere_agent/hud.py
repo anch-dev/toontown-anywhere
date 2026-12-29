@@ -123,9 +123,10 @@ class Hud:
         self._b["start"] = self._button("START", (-0.62, 0, 0.64), a.resume, 0.58, self.ON, scale=0.044, height=0.065)
         self._b["pause"] = self._button("PAUSE", (0.0, 0, 0.64), lambda: a.pause("menu"), 0.58, (0.48, 0.18, 0.18, 1), scale=0.044, height=0.065)
         self._b["verbose"] = self._button("LOG: ON", (0.62, 0, 0.64), a.toggle_verbose, 0.58, self.ON, scale=0.036, height=0.065)
-        self._b["tasks"] = self._button("TASKS", (-0.62, 0, 0.50), a.toggle_auto_quests, 0.58, scale=0.036)
-        self._b["battles"] = self._button("BATTLES", (0.0, 0, 0.50), a.toggle_auto_battle, 0.58, scale=0.036)
-        self._b["grind"] = self._button("COG GRIND", (0.62, 0, 0.50), a.toggle_auto_cog_grind, 0.58, scale=0.036)
+        self._b["tasks"] = self._button("TASKS", (-0.705, 0, 0.50), a.toggle_auto_quests, 0.45, scale=0.031)
+        self._b["battles"] = self._button("BATTLES", (-0.235, 0, 0.50), a.toggle_auto_battle, 0.45, scale=0.031)
+        self._b["grind"] = self._button("GRIND", (0.235, 0, 0.50), a.toggle_auto_cog_grind, 0.45, scale=0.031)
+        self._b["fish"] = self._button("FISH", (0.705, 0, 0.50), a.toggle_auto_fish, 0.45, scale=0.031)
         # tabs
         self._tab_buttons, self._tab_frames = {}, {}
         for i, name in enumerate(self.TABS):
@@ -210,7 +211,8 @@ class Hud:
             self._header.setText("PAUSED" if a.paused else "RUNNING")
             self._set_on(self._b["tasks"], "TASKS", a.auto_quests)
             self._set_on(self._b["battles"], "BATTLES", a.auto_battle)
-            self._set_on(self._b["grind"], "COG GRIND", a.auto_cog_grind)
+            self._set_on(self._b["grind"], "GRIND", a.auto_cog_grind)
+            self._set_on(self._b["fish"], "FISH", a.auto_fish)
             self._set_on(self._b["verbose"], "LOG", a.verbose)
             self._b["start"]["frameColor"] = self.OFF if not a.paused else self.ON
             self._b["pause"]["frameColor"] = (0.48, 0.18, 0.18, 1) if not a.paused else self.OFF

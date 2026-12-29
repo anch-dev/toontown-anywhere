@@ -31,6 +31,11 @@ class Agent:
         self._expect_until = 0.0           # until when a zone change is the bot's own doing (it took a tunnel or door on purpose)
         self._interior_intended = True
         self.stats["accidents"] = 0
+        self.auto_fish = False
+        self.stats["casts"] = 0
+        self.stats["fish_sold"] = 0
+        self._fish_status = ""
+        self._selling = 0                  # fish being sold while the Fisherman's window is pending
         self._was_battle = False
         self._sink = log                   # called with each diagnostic line (the app's shareable log); None in tests
         self._last_line = ("", -99.0)
@@ -183,8 +188,8 @@ class Agent:
     def session_summary(self):
         s = self.stats
         mins = int((self.clock() - self._started) // 60)
-        return "Running %d min\nBattles %d  |  gags thrown %d\nTunnels %d  |  treasures %d  |  turn-ins %d\nTargets given up %d  |  accidental entries %d  |  zones known %d" % (
-            mins, s["battles"], s["attacks"], s["tunnels"], s["treasures"], s["turnins"], s["giveups"], s["accidents"], len(self.map.zones))
+        return "Running %d min\nBattles %d  |  gags thrown %d\nTunnels %d  |  treasures %d  |  turn-ins %d\nTargets given up %d  |  accidental entries %d  |  zones known %d\nCasts %d  |  fish sold %d" % (
+            mins, s["battles"], s["attacks"], s["tunnels"], s["treasures"], s["turnins"], s["giveups"], s["accidents"], len(self.map.zones), s["casts"], s["fish_sold"])
 
     def gag_summary(self):
         p = self.gag_prefs
@@ -319,6 +324,13 @@ class Agent:
             if fish_task and (w.active_fishing_spot() is not None or w.fishing_entry_pending()):
                 self._status = w.fish_task_tick(*fish_task)
                 return self._draw(None)
+        if self.auto_fish:
+            status = self._fishing_tick()
+            if status is not None:
+                self._release()
+                self._status = status
+                self._wait.reset()
+                return self._draw(None)
         if state not in ("walk", "swim"):
             # loading screens, minigames, the trolley, shops, dialogs: nothing to steer, so hold no controls and wait
             self._release()
@@ -337,10 +349,12 @@ class Agent:
             self._interior_since = None
         self._prune_ignored()
         w.exclude_ids = self._ignored_ids()
-        if self.goal is None and (self.auto_quests or self.auto_cog_grind):
+        if self.goal is None and (self.auto_quests or self.auto_cog_grind or self.auto_fish):
             self._status = ""
             self._plan_note = ""
-            self.goal = self._quest_goal()
+            self.goal = self._fishing_goal() if self.auto_fish else self._quest_goal()
+            if self.paused:
+                return self._draw(None)
             self._plan_note = self._plan_note or self._status
         if self.goal != self._nav_goal:
             self.vlog("plan", "goal %s -> %s (%s)" % (self._nav_goal[0] if self._nav_goal else "none", self.goal[0] if self.goal else "none", self._plan_note or self._status or "-"))
@@ -810,7 +824,7 @@ class Agent:
             return (g[1], g[2], g[3])
         if g[0] == "explore":
             return g[1]
-        if g[0] in ("object", "trolley", "treasure"):
+        if g[0] in ("object", "trolley", "treasure", "fisherman"):
             try:
                 return self.world.obj_pos(g[1])
             except Exception:
@@ -876,6 +890,73 @@ class Agent:
             self._plan_note = self._status
         return goal
 
+    # ---- auto fishing ----
+    def toggle_auto_fish(self):
+        self.auto_fish = not self.auto_fish
+        self.goal = None
+        self._release()
+        if not self.auto_fish:
+            spot = self.world.active_fishing_spot() if hasattr(self.world, "active_fishing_spot") else None
+            if spot is not None:
+                self.world.leave_fishing(spot)
+        self.say("auto fishing %s" % ("on (tasks and grinding wait while it is)" if self.auto_fish else "off"))
+
+    def _fishing_tick(self):
+        """What happens while standing still: casting on a pier, or selling. None means the toon needs to walk somewhere."""
+        w = self.world
+        count, cap = w.fish_tank()
+        if self._selling and count == 0:
+            self.stats["fish_sold"] += self._selling
+            self.say("sold %d fish (%d jellybeans now)" % (self._selling, w.jellybeans()))
+            self._selling = 0
+        if w.sell_fish():
+            self._selling = count
+            return "selling %d fish to the Fisherman" % count
+        spot = w.active_fishing_spot()
+        if spot is not None:
+            if count >= cap or w.jellybeans() < w.cast_cost():
+                self.say("bucket full (%d/%d) -> off to sell" % (count, cap) if count >= cap else "out of jellybeans -> leaving the pier")
+                w.leave_fishing(spot)
+                return "leaving the pier"
+            status = w.cast_tick(spot)
+            if status != self._fish_status:
+                self._fish_status = status
+                if status.startswith("Casting"):
+                    self.stats["casts"] += 1
+                self.vlog("fish", "%s (bucket %d/%d, %d jellybeans)" % (status, count, cap, w.jellybeans()))
+            return status
+        if w.fishing_entry_pending():
+            return "stepping onto the pier"
+        return None
+
+    def _fishing_goal(self):
+        """Fisherman when the bucket is full (or the beans ran out with fish aboard), otherwise a free pier."""
+        w = self.world
+        count, cap = w.fish_tank()
+        broke = w.jellybeans() < w.cast_cost()
+        if count >= cap or (broke and count > 0):
+            npc = w.fisherman()
+            if npc is not None:
+                return ("fisherman", npc)
+            what = "a Fisherman"
+        elif broke:
+            self.auto_fish = False
+            self.pause("out of jellybeans (%d, a cast costs %d) and no fish to sell" % (w.jellybeans(), w.cast_cost()))
+            return None
+        else:
+            spot = w.nearest_fishing_spot(None)
+            if spot is not None:
+                return ("fishspot", spot)
+            what = "a free pier"
+        if not w.in_playground():
+            zone = w.hood_zone()
+            route = self._route_to_zone(zone, fresh=True) if zone else None
+            if route is not None:
+                self._status = "heading to the playground for " + what
+                return route
+        self._status = "waiting for " + what
+        return None
+
     def _idle_reason(self):
         if self._plan_note:
             return self._plan_note
@@ -911,6 +992,8 @@ class Agent:
             return ("tunnel", g[2])
         if g[0] == "npc":
             return ("npc", g[1])
+        if g[0] == "fisherman":
+            return ("npc", getattr(g[1], "npcId", None))
         return None
 
     def _safe_point(self, x, y):
@@ -924,7 +1007,7 @@ class Agent:
 
     def _arrive_radius(self):
         """How close counts as 'there'. Solid things (NPCs, doors, Cogs, the trolley) keep the toon a little short of their centre."""
-        return {"npc": 3.0, "building": 2.8, "trolley": 3.5, "fishspot": 2.5, "tunnel": 3.0, "object": 3.0, "treasure": 1.2, "point": 1.5, "explore": 9.0}.get(self.goal[0] if self.goal else "", 2.0)
+        return {"npc": 3.0, "building": 2.8, "trolley": 3.5, "fishspot": 2.5, "tunnel": 3.0, "object": 3.0, "treasure": 1.2, "point": 1.5, "explore": 9.0, "fisherman": 3.0}.get(self.goal[0] if self.goal else "", 2.0)
 
     def _arrive(self):
         self._release()
@@ -946,6 +1029,13 @@ class Agent:
             else:
                 self.say("building door is not ready")
                 self._status = "waiting for building door"
+        elif arrived_goal and arrived_goal[0] == "fisherman":
+            if self.world.talk_fisherman(arrived_goal[1]):
+                self._expect_until = self.clock() + 12.0
+                self.say("talking to the Fisherman")
+                self._status = "talking to the Fisherman"
+            else:
+                self.say("the Fisherman is not ready: %s" % getattr(self.world, "last_error", ""))
         elif arrived_goal and arrived_goal[0] == "explore":
             zone, ident = arrived_goal[2]
             self._explored.setdefault(zone, set()).add(ident)
@@ -987,7 +1077,7 @@ class Agent:
 
     def _goal_key(self, goal):
         kind = goal[0]
-        if kind in ("object", "building", "trolley", "fishspot", "treasure"):
+        if kind in ("object", "building", "trolley", "fishspot", "treasure", "fisherman"):
             return (kind, id(goal[1]))
         if kind == "npc":
             return ("npc", goal[1])
@@ -1004,7 +1094,7 @@ class Agent:
             del self._ignored[k]
 
     def _ignored_ids(self):
-        return frozenset(k[1] for k in self._ignored if k[0] in ("object", "building", "trolley", "fishspot", "treasure"))
+        return frozenset(k[1] for k in self._ignored if k[0] in ("object", "building", "trolley", "fishspot", "treasure", "fisherman"))
 
     def _abandon(self, reason):
         now = self.clock()
