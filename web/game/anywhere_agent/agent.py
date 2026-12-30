@@ -36,6 +36,8 @@ class Agent:
         self.stats["fish_sold"] = 0
         self._fish_status = ""
         self._selling = 0                  # fish being sold while the Fisherman's window is pending
+        self._tank_seen = None             # bucket count last looked at, to notice catches
+        self.stats["fish_caught"] = 0
         self._was_battle = False
         self._sink = log                   # called with each diagnostic line (the app's shareable log); None in tests
         self._last_line = ("", -99.0)
@@ -188,8 +190,8 @@ class Agent:
     def session_summary(self):
         s = self.stats
         mins = int((self.clock() - self._started) // 60)
-        return "Running %d min\nBattles %d  |  gags thrown %d\nTunnels %d  |  treasures %d  |  turn-ins %d\nTargets given up %d  |  accidental entries %d  |  zones known %d\nCasts %d  |  fish sold %d" % (
-            mins, s["battles"], s["attacks"], s["tunnels"], s["treasures"], s["turnins"], s["giveups"], s["accidents"], len(self.map.zones), s["casts"], s["fish_sold"])
+        return "Running %d min\nBattles %d  |  gags thrown %d\nTunnels %d  |  treasures %d  |  turn-ins %d\nTargets given up %d  |  accidental entries %d  |  zones known %d\nCasts %d  |  caught %d  |  fish sold %d" % (
+            mins, s["battles"], s["attacks"], s["tunnels"], s["treasures"], s["turnins"], s["giveups"], s["accidents"], len(self.map.zones), s["casts"], s["fish_caught"], s["fish_sold"])
 
     def gag_summary(self):
         p = self.gag_prefs
@@ -324,6 +326,11 @@ class Agent:
             if fish_task and (w.active_fishing_spot() is not None or w.fishing_entry_pending()):
                 self._status = w.fish_task_tick(*fish_task)
                 return self._draw(None)
+        self._catch_watch()
+        if not self.auto_fish and self.goal is None and state == "purchase" and hasattr(w, "sell_fish"):
+            count = w.fish_tank()[0]
+            if w.sell_fish():
+                self.say("selling %d fish to the Fisherman" % count)
         if self.auto_fish:
             status = self._fishing_tick()
             if status is not None:
@@ -726,6 +733,9 @@ class Agent:
             try:
                 from toontown.quest import Quests
                 if quest.getHolder() == Quests.AnyFish:
+                    if self._bucket_full():
+                        self.say("bucket full -> selling before more fishing")
+                        return self._sell_goal()
                     spot = w.nearest_fishing_spot(quest)
                     if spot is not None:
                         self.say("recovery task -> fishing spot")
@@ -901,6 +911,39 @@ class Agent:
                 self.world.leave_fishing(spot)
         self.say("auto fishing %s" % ("on (tasks and grinding wait while it is)" if self.auto_fish else "off"))
 
+    def _catch_watch(self):
+        """Say so whenever something new lands in the bucket."""
+        w = self.world
+        if not hasattr(w, "fish_tank"):
+            return
+        count, cap = w.fish_tank()
+        if self._tank_seen is not None and count > self._tank_seen:
+            self.stats["fish_caught"] += count - self._tank_seen
+            what = w.last_fish() if hasattr(w, "last_fish") else "a fish"
+            self.say("caught %s! bucket %d/%d%s" % (what, count, cap, " - full" if count >= cap else ""))
+        self._tank_seen = count
+
+    def _bucket_full(self):
+        if not hasattr(self.world, "fish_tank"):
+            return False
+        count, cap = self.world.fish_tank()
+        return count >= cap > 0
+
+    def _sell_goal(self):
+        """Run to the Fisherman (in the hood's playground)."""
+        w = self.world
+        npc = w.fisherman()
+        if npc is not None:
+            return ("fisherman", npc)
+        if not w.in_playground():
+            zone = w.hood_zone()
+            route = self._route_to_zone(zone, fresh=True) if zone else None
+            if route is not None:
+                self._status = "heading to the playground to sell"
+                return route
+        self._status = "waiting for a Fisherman"
+        return None
+
     def _fishing_tick(self):
         """What happens while standing still: casting on a pier, or selling. None means the toon needs to walk somewhere."""
         w = self.world
@@ -935,10 +978,7 @@ class Agent:
         count, cap = w.fish_tank()
         broke = w.jellybeans() < w.cast_cost()
         if count >= cap or (broke and count > 0):
-            npc = w.fisherman()
-            if npc is not None:
-                return ("fisherman", npc)
-            what = "a Fisherman"
+            return self._sell_goal()
         elif broke:
             self.auto_fish = False
             self.pause("out of jellybeans (%d, a cast costs %d) and no fish to sell" % (w.jellybeans(), w.cast_cost()))

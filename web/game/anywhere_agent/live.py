@@ -318,6 +318,31 @@ class World:
             self.last_error = repr(e)
             return False
 
+    RECAST_AFTER = 7.0      # seconds in the water without a bite before casting again
+
+    def _shadow_at(self, target, ahead):
+        """(x, y) of a fish shadow `ahead` seconds from now, read from its own swim interval."""
+        track = _g(target, "track")
+        try:
+            if track is not None and track.isPlaying():
+                now = track.getT()
+                track.setT(min(now + ahead, track.getDuration()))
+                p = target.getPos(builtins.render)
+                track.setT(now)
+                return p[0], p[1]
+        except Exception:
+            pass
+        p = target.getPos(builtins.render)
+        return p[0], p[1]
+
+    def last_fish(self):
+        """Name and weight of the newest fish in the bucket, for the catch message."""
+        try:
+            fish = self.av.fishTank.getFish()[-1]
+            return "%s (%d oz)" % (fish.getSpeciesName(), fish.getWeight())
+        except Exception:
+            return "a fish"
+
     def cast_tick(self, spot):
         """Drive one step of the fishing pier's own state machine: aim at the nearest fish shadow and cast. Returns a status line."""
         try:
@@ -332,32 +357,32 @@ class World:
                 spot.fsm.request("localAdjusting")
                 state = "localAdjusting"
             if state == "localAdjusting":
+                from anywhere_agent import fishaim, geometry
                 targets = list(_g(_g(spot, "pond"), "targets", {}).values())
                 if not targets:
                     return "Waiting for fish to appear."
                 origin = spot.angleNP.getPos(builtins.render)
-                candidates = []
-                for target in targets:
-                    p = target.getPos(builtins.render)
-                    dx, dy = p[0] - origin[0], p[1] - origin[1]
-                    candidates.append(((dx * dx + dy * dy) ** 0.5, dx, dy))
-                distance, dx, dy = min(candidates, key=lambda item: item[0])
                 water = _g(spot, "waterLevel", 0.0)
                 best = None
-                for step in range(15, 101):
-                    power = step / 100.0
-                    angle = math.radians(power * spot.angleMax)
-                    velocity = power * spot.vZeroMax
-                    disc = (velocity * math.sin(angle)) ** 2 + 64.4 * max(0.1, 8.5 - water)
-                    reach = velocity * math.cos(angle) * ((velocity * math.sin(angle) + disc ** 0.5) / 32.2)
-                    error = abs(reach - distance)
-                    if best is None or error < best[0]:
-                        best = (error, power)
-                from anywhere_agent import geometry
+                for target in targets:
+                    shot = fishaim.aim((origin[0], origin[1]), lambda ahead, t=target: self._shadow_at(t, ahead), water)
+                    power, dx, dy, lead, drift = shot
+                    if math.hypot(dx, dy) > fishaim.reach(water) + 1.0:
+                        continue                                    # out of casting range
+                    rank = (round(drift, 1), math.hypot(dx, dy))    # a resting shadow is the surest bite, then the nearest
+                    if best is None or rank < best[0]:
+                        best = (rank, shot)
+                if best is None:
+                    return "No fish within casting range."
+                power, dx, dy, lead, drift = best[1]
                 spot.angleNP.setH(builtins.render, geometry.heading_error(dx, dy))     # Panda heading: + is left
-                spot.power = best[1]
+                spot.power = power
                 spot.fsm.request("localCasting")
-                return "Casting toward a fish."
+                self._cast_at = time.monotonic()
+                return "Casting at a fish %.1f m out (power %.2f, lands in %.1f s)." % (math.hypot(dx, dy), power, lead)
+            if state == "fishing" and time.monotonic() - getattr(self, "_cast_at", 0.0) > self.RECAST_AFTER:
+                spot.fsm.request("localAdjusting")                  # no bite: the shadow moved on, so aim again
+                return "No bite, casting again."
             if state in ("fishing", "distCasting", "localCasting"):
                 return "Waiting for a bite."
             return "Fishing state: " + state
@@ -373,6 +398,10 @@ class World:
             return "Fishing objective complete; returning to task NPC."
         if spot is None:
             return "Waiting for fishing spot entry." if self.fishing_entry_pending() else "Walking to a fishing spot."
+        count, cap = self.fish_tank()
+        if count >= cap:
+            self.leave_fishing(spot)
+            return "Bucket full; leaving to sell."
         return self.cast_tick(spot)
 
     # ---- auto fishing: bucket, jellybeans, the Fisherman ----

@@ -122,6 +122,27 @@ class AutoFishingTests(unittest.TestCase):
         self.assertTrue(any("travel route" in l for l in lines), lines)
 
 
+class CatchAndSellTests(unittest.TestCase):
+    def test_every_catch_is_announced(self):
+        a, w, c, lines = make(cap=10)
+        w.last_fish = lambda: "Clown Fish (12 oz)"
+        run(a, w, c, 8)
+        self.assertTrue(any("caught Clown Fish (12 oz)! bucket 1/10" in l for l in lines), lines)
+        self.assertGreaterEqual(a.stats["fish_caught"], 2)
+
+    def test_a_fishing_task_with_a_full_bucket_sells_before_fishing_more(self):
+        a, w, c, lines = make(cap=3)
+        a.toggle_auto_fish()                                   # off: the task planner is in charge
+        w.tank = 3
+        self.assertTrue(a._bucket_full())
+        goal = a._sell_goal()
+        self.assertEqual(goal[0], "fisherman")
+        a.goal = goal
+        run(a, w, c, 12)
+        self.assertIn(("sell", 3), w.actions)
+        self.assertEqual(w.tank, 0)
+
+
 class CastAimTests(unittest.TestCase):
     """The old adapter used atan2(dx, dy), which aims at the mirror image of the fish."""
     def forward(self, heading):

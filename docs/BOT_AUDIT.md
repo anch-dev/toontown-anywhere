@@ -169,3 +169,13 @@ Panda3D aims at the **mirror image** of the fish; it now uses the same heading r
 the same path as walking into it, gets off through the exit button's path, and skips piers someone else is on.
 
 **Not verified on a device:** pier entry, cast power and aim, the Fisherman's sell window, and bucket size / jellybean reads.
+
+## Fishing accuracy, catches and selling (after on-device testing: casts were just off)
+
+- **Aim:** the bob starts 3 units ahead of the pier's aiming node; the old maths ignored that, so casts overshot by about 3 units, more
+  than a fish shadow's radius. `fishaim.py` now uses the game's own flight formula, aims where the shadow will be when the bob lands
+  (wind-up plus flight, about 1.5 s, read from the shadow's swim interval), prefers resting shadows, and recasts after 7 s without a bite.
+- **Catches** are announced with name, weight and bucket count. **Full bucket:** the toon leaves the pier, runs to the Fisherman and
+  presses the sell window's OK, for both the FISH mode and fishing tasks.
+- Verified by replaying the game's frame-by-frame bob flight in tests; not on a device. The one assumption to watch is predicting the
+  shadow's position by stepping its swim interval; if that fails it aims at the current position.
