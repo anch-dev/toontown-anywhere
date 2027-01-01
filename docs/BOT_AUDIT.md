@@ -179,3 +179,13 @@ the same path as walking into it, gets off through the exit button's path, and s
   presses the sell window's OK, for both the FISH mode and fishing tasks.
 - Verified by replaying the game's frame-by-frame bob flight in tests; not on a device. The one assumption to watch is predicting the
   shadow's position by stepping its swim interval; if that fails it aims at the current position.
+
+## Fixes from the fishing and grinding logs
+
+- **Stuck on the pier:** every probe ray started inside the pier's own barrier, so the navigator saw walls all round and spun in place for
+  good. Hits closer than 0.5 m are ignored, and after 1.5 s boxed in it walks at the target anyway.
+- **Circling through tunnels:** zone ids were the street's visibility sections (1105, 1122 ...), so one street looked like a dozen and the
+  search went back to the playground to reach the street it was on. Zones are now the street branch; the saved map is started fresh.
+- **"arrived" repeating many times a second** next to a Cog: the bot now walks up to 1.2 m and waits for the battle, giving up on that Cog
+  after 8 s.
+- **Last cast thrown away:** it no longer leaves the pier while a line is in the water.

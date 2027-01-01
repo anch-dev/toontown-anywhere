@@ -16,6 +16,15 @@ def _input_state():
     return inputState
 
 
+def branch_zone(zone):
+    """A street's visibility sections (1105, 1122 ...) all belong to its branch (1100). Playgrounds (x000) and interiors (500 up) stay."""
+    return zone - zone % 100 if zone % 1000 < 500 else zone
+
+
+def _canon(zone_util, zone):
+    return branch_zone(zone_util.getCanonicalZoneId(zone))
+
+
 def _g(obj, name, default=None):
     try:
         return getattr(obj, name)
@@ -103,6 +112,8 @@ class World:
                 off, lat, sx, sy = hit
                 p = e.getSurfacePoint(builtins.render)
                 d = _m.hypot(p[0] - sx, p[1] - sy)
+                if d < 0.5:
+                    continue        # the ray starts inside this solid (the pier's own barrier): turning cannot avoid it
                 if d < free[off]:
                     free[off] = d
             return [free[o] for o in offsets]
@@ -343,6 +354,21 @@ class World:
         except Exception:
             return "a fish"
 
+    def line_out(self, spot):
+        """True while the last cast is still being decided (walking off now would throw away the bean and the fish)."""
+        try:
+            state = spot.fsm.getCurrentState().getName()
+            if state in ("localCasting", "distCasting", "waitForAI"):
+                return True
+            if state == "fishing":
+                return time.monotonic() - getattr(self, "_cast_at", 0.0) < self.RECAST_AFTER
+            if state == "reward":
+                track = _g(spot, "track")
+                return track is not None and track.isPlaying()
+        except Exception:
+            pass
+        return False
+
     def cast_tick(self, spot):
         """Drive one step of the fishing pier's own state machine: aim at the nearest fish shadow and cast. Returns a status line."""
         try:
@@ -479,7 +505,7 @@ class World:
     def current_canonical_zone(self):
         try:
             from toontown.hood import ZoneUtil
-            return ZoneUtil.getCanonicalZoneId(self.place().getZoneId())
+            return _canon(ZoneUtil, self.place().getZoneId())
         except Exception:
             return None
 
@@ -553,7 +579,7 @@ class World:
         out = []
         try:
             from toontown.hood import ZoneUtil
-            current = ZoneUtil.getCanonicalZoneId(self.place().getZoneId())
+            current = _canon(ZoneUtil, self.place().getZoneId())
             here = self.pos()
             matches = builtins.render.findAllMatches("**/toph_*")
             for i in range(matches.getNumPaths()):
@@ -562,7 +588,7 @@ class World:
                 if len(parts) < 3:
                     continue
                 try:
-                    dest = ZoneUtil.getCanonicalZoneId(int(parts[2]))
+                    dest = _canon(ZoneUtil, int(parts[2]))
                 except Exception:
                     continue
                 if dest == current:
@@ -616,7 +642,7 @@ class World:
         """Pick the next link tunnel toward a quest zone, or roam to an unvisited zone for Anywhere tasks."""
         try:
             from toontown.hood import ZoneUtil
-            current = ZoneUtil.getCanonicalZoneId(self.place().getZoneId())
+            current = _canon(ZoneUtil, self.place().getZoneId())
             hood_mgr = builtins.base.cr.hoodMgr
             if not isinstance(target_zone, int) or target_zone <= 0:
                 avoid = set(avoid_zones or ())
@@ -629,7 +655,7 @@ class World:
                         continue
                     hood_name, zone_text = parts[1], parts[2]
                     try:
-                        zone_id = ZoneUtil.getCanonicalZoneId(int(zone_text))
+                        zone_id = _canon(ZoneUtil, int(zone_text))
                     except Exception:
                         continue
                     if zone_id == current or zone_id in avoid:
@@ -644,7 +670,7 @@ class World:
                 _, origin, event, zone_id = min(choices, key=lambda item: item[0])
                 return (origin, event, zone_id)
 
-            target = ZoneUtil.getCanonicalZoneId(target_zone)
+            target = _canon(ZoneUtil, target_zone)
             if current == target:
                 return None
             current_hood = ZoneUtil.getCanonicalHoodId(current)

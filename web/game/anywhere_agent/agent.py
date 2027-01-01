@@ -17,7 +17,7 @@ class Agent:
         self.gag_prefs = gagpick.GagPrefs.from_dict(store.load("gag_prefs") if store else None)
         self._pending_target = None
         self._wall = wall or time.time      # wall-clock seconds: sightings must stay comparable across sessions
-        self.map = worldmap.WorldMap.from_dict(store.load("map") if store else None)
+        self.map = worldmap.WorldMap.from_dict(store.load("map2") if store else None)
         self._scan_zone, self._scan_at, self._saved_at = None, -99.0, 0.0
         self.verbose = bool(store.load("verbose", True)) if store else True
         self._vbucket = deque(maxlen=60)
@@ -35,6 +35,7 @@ class Agent:
         self.stats["casts"] = 0
         self.stats["fish_sold"] = 0
         self._fish_status = ""
+        self._engage_since = None
         self._selling = 0                  # fish being sold while the Fisherman's window is pending
         self._tank_seen = None             # bucket count last looked at, to notice catches
         self.stats["fish_caught"] = 0
@@ -249,7 +250,7 @@ class Agent:
     def forget_map(self):
         self.map = worldmap.WorldMap()
         if self.store:
-            self.store.save("map", self.map.to_dict())
+            self.store.save("map2", self.map.to_dict())
         self.say("forgot the learned map")
 
     def activity_summary(self):
@@ -477,7 +478,7 @@ class Agent:
         if self.store and self.map.dirty and now - self._saved_at > 30.0:
             self._saved_at = now
             self.map.dirty = False
-            self.store.save("map", self.map.to_dict())
+            self.store.save("map2", self.map.to_dict())
 
     EXPLORE_RADIUS = 16.0     # metres: a street waypoint counts as covered when the toon has been this close
 
@@ -957,7 +958,8 @@ class Agent:
             return "selling %d fish to the Fisherman" % count
         spot = w.active_fishing_spot()
         if spot is not None:
-            if count >= cap or w.jellybeans() < w.cast_cost():
+            out = hasattr(w, "line_out") and w.line_out(spot)
+            if (count >= cap or w.jellybeans() < w.cast_cost()) and not out:
                 self.say("bucket full (%d/%d) -> off to sell" % (count, cap) if count >= cap else "out of jellybeans -> leaving the pier")
                 w.leave_fishing(spot)
                 return "leaving the pier"
@@ -1047,7 +1049,7 @@ class Agent:
 
     def _arrive_radius(self):
         """How close counts as 'there'. Solid things (NPCs, doors, Cogs, the trolley) keep the toon a little short of their centre."""
-        return {"npc": 3.0, "building": 2.8, "trolley": 3.5, "fishspot": 2.5, "tunnel": 3.0, "object": 3.0, "treasure": 1.2, "point": 1.5, "explore": 9.0, "fisherman": 3.0}.get(self.goal[0] if self.goal else "", 2.0)
+        return {"npc": 3.0, "building": 2.8, "trolley": 3.5, "fishspot": 2.5, "tunnel": 3.0, "object": 1.2, "treasure": 1.2, "point": 1.5, "explore": 9.0, "fisherman": 3.0}.get(self.goal[0] if self.goal else "", 2.0)
 
     def _arrive(self):
         self._release()
@@ -1150,13 +1152,33 @@ class Agent:
         if len(self._abandons) >= 4:
             self.pause("could not reach 4 targets in a row (%s) - please take over" % reason)
 
+    ENGAGE_WAIT = 8.0
+
+    def _wait_for_cog(self):
+        """Next to the Cog: stand and let the battle start. Keep the goal, so it follows if the Cog walks on."""
+        self._release()
+        now = self.clock()
+        if self._engage_since is None:
+            self._engage_since = now
+            self.say("next to the Cog; waiting for the battle")
+        self._status = "waiting for the Cog to engage"
+        if now - self._engage_since > self.ENGAGE_WAIT:
+            self._engage_since = None
+            self._abandon("it never started a battle")
+
     def _walk(self, target):
         w, now = self.world, self.clock()
         radius = self._arrive_radius()
         rx, ry = w.rel(*target)
         dist = math.hypot(rx, ry)
+        kind = self.goal[0]
+        if kind != "object" or dist > 4.0:
+            self._engage_since = None
         if dist <= radius:
-            self._arrive()
+            if kind == "object":
+                self._wait_for_cog()
+            else:
+                self._arrive()
             return
         # probe and decide ~10 times a second (the game runs Python in a browser); hold the last decision in between
         if self._nav_act is None or now - self._nav_t >= 0.1:
@@ -1170,7 +1192,9 @@ class Agent:
             if act.event:
                 self.say("nav: %s at %.0f,%.0f (%s)" % (act.event, w.pos()[0], w.pos()[1], self.goal[0]))
             if act.give_up:
-                if dist <= radius * 2.5:
+                if kind == "object" and dist <= 8.0:
+                    self._wait_for_cog()
+                elif dist <= radius * 2.5:
                     self._arrive()           # solid NPCs/doors can stop the toon a little short; try the interaction from here
                 else:
                     self._abandon(act.event or "unreachable")

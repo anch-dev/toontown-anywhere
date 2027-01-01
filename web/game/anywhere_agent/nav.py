@@ -86,6 +86,9 @@ class Navigator:
         self._off_t = 0.0
         self._danger = set()
         self._avoid_key = None
+        self._boxed_t = None
+        self._boxed_last = 0.0
+        self._push_until = 0.0
         self._near_best = None
         self._near_t = 0.0
 
@@ -331,6 +334,11 @@ class Navigator:
             return Action(status="no route", event="the target is walled in as far as I can tell", give_up=True)
 
         wp = self._waypoint(pos, goal)
+        if now < self._push_until:
+            px, py = _to_rel(pos, heading, *wp)
+            off = geometry.heading_error(px, py)
+            left, right = self._turn(off)
+            return Action(left=left, right=right, forward=abs(off) < 40, status="pushing through", err=off)
         rx, ry = _to_rel(pos, heading, *wp)
         off = self._smooth(geometry.heading_error(rx, ry), now)
         wp_dist = math.hypot(rx, ry)
@@ -352,6 +360,16 @@ class Navigator:
                 self._avoid_until = now + 1.8
             left, right = self._turn(o)
             return Action(left=left, right=right, forward=abs(o) < 35, status="going around an obstacle", err=o)
+        # boxed in. If turning has not opened a way for a moment, the probe is being fooled (standing inside a barrier, as on a fishing
+        # pier): walk at the target anyway; a real wall then shows up as "not moving" and gets the usual recovery.
+        if self._boxed_t is None or now - self._boxed_last > 0.6:
+            self._boxed_t = now
+        self._boxed_last = now
+        if now - self._boxed_t > 1.5:
+            self._push_until, self._boxed_t = now + 2.5, None
+        if now < self._push_until:
+            left, right = self._turn(off)
+            return Action(left=left, right=right, forward=abs(off) < 40, status="pushing through", err=off)
         best = max(range(len(OFFSETS)), key=lambda i: (free[i], -abs(OFFSETS[i])))
         o = OFFSETS[best]
         self._avoid_side, self._avoid_until = (1 if o >= 0 else -1), now + 2.5
